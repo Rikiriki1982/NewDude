@@ -1,0 +1,247 @@
+// Package api espone l'API REST e WebSocket usata dall'interfaccia web.
+package api
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"golang.org/x/crypto/bcrypt"
+
+	"github.com/Rikiriki1982/newdude/internal/store"
+)
+
+const (
+	cookieName = "nd_session"
+	sessionTTL = 7 * 24 * time.Hour
+)
+
+type Server struct {
+	st     *store.Store
+	log    *slog.Logger
+	secure bool
+	hub    *hub
+	mux    *http.ServeMux
+}
+
+type user struct {
+	ID    int64  `json:"id"`
+	Email string `json:"email"`
+	Role  string `json:"role"`
+}
+
+type ctxKey struct{}
+
+var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("dummy-password"), bcrypt.DefaultCost)
+
+// New crea il server. static contiene l'interfaccia compilata (può essere nil).
+func New(st *store.Store, log *slog.Logger, secureCookies bool, static fs.FS) *Server {
+	s := &Server{st: st, log: log, secure: secureCookies, mux: http.NewServeMux()}
+	s.hub = newHub(st, log)
+
+	s.mux.HandleFunc("POST /api/login", s.login)
+	s.mux.HandleFunc("POST /api/logout", s.logout)
+	s.mux.Handle("GET /api/me", s.auth(false, s.me))
+
+	s.mux.Handle("GET /api/devices", s.auth(false, s.listDevices))
+	s.mux.Handle("POST /api/devices", s.auth(true, s.createDevice))
+	s.mux.Handle("GET /api/devices/{id}", s.auth(false, s.getDevice))
+	s.mux.Handle("PUT /api/devices/{id}", s.auth(true, s.updateDevice))
+	s.mux.Handle("DELETE /api/devices/{id}", s.auth(true, s.deleteDevice))
+	s.mux.Handle("POST /api/devices/{id}/probes", s.auth(true, s.createProbe))
+	s.mux.Handle("DELETE /api/probes/{id}", s.auth(true, s.deleteProbe))
+
+	s.mux.Handle("GET /api/status", s.auth(false, s.status))
+	s.mux.Handle("GET /api/events", s.auth(false, s.listEvents))
+	s.mux.Handle("GET /api/metrics", s.auth(false, s.metrics))
+	s.mux.Handle("GET /api/probes/{id}/metric-names", s.auth(false, s.metricNames))
+
+	s.mux.Handle("GET /api/discovered", s.auth(false, s.listDiscovered))
+	s.mux.Handle("POST /api/discovered/{mac}/adopt", s.auth(true, s.adoptDiscovered))
+
+	s.mux.Handle("GET /api/maps", s.auth(false, s.listMaps))
+	s.mux.Handle("POST /api/maps", s.auth(true, s.createMap))
+	s.mux.Handle("GET /api/maps/{id}", s.auth(false, s.getMap))
+	s.mux.Handle("DELETE /api/maps/{id}", s.auth(true, s.deleteMap))
+	s.mux.Handle("POST /api/maps/{id}/nodes", s.auth(true, s.addNode))
+	s.mux.Handle("PUT /api/maps/{id}/nodes/{node}", s.auth(true, s.moveNode))
+	s.mux.Handle("DELETE /api/maps/{id}/nodes/{node}", s.auth(true, s.deleteNode))
+	s.mux.Handle("POST /api/maps/{id}/links", s.auth(true, s.addLink))
+	s.mux.Handle("DELETE /api/maps/{id}/links/{link}", s.auth(true, s.deleteLink))
+
+	s.mux.Handle("GET /api/live", s.auth(false, s.hub.serveWS))
+
+	if static != nil {
+		s.mux.Handle("/", spa(static))
+	}
+	return s
+}
+
+// Run avvia il ciclo che invia gli aggiornamenti in tempo reale.
+func (s *Server) Run(ctx context.Context) { s.hub.run(ctx) }
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "same-origin")
+	s.mux.ServeHTTP(w, r)
+}
+
+// spa serve i file statici e rimanda a index.html le rotte del client.
+func spa(static fs.FS) http.Handler {
+	files := http.FileServerFS(static)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := strings.TrimPrefix(r.URL.Path, "/")
+		if p != "" {
+			if _, err := fs.Stat(static, p); err == nil {
+				files.ServeHTTP(w, r)
+				return
+			}
+		}
+		http.ServeFileFS(w, r, static, "index.html")
+	})
+}
+
+// EnsureAdmin crea il primo amministratore se non esiste nessun utente.
+func EnsureAdmin(ctx context.Context, st *store.Store, email, password string) (bool, error) {
+	if email == "" || password == "" {
+		return false, nil
+	}
+	var n int
+	if err := st.Pool.QueryRow(ctx, `SELECT count(*) FROM users`).Scan(&n); err != nil || n > 0 {
+		return false, err
+	}
+	h, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return false, err
+	}
+	_, err = st.Pool.Exec(ctx, `INSERT INTO users(email,password_hash,role) VALUES($1,$2,'admin')`, strings.ToLower(email), string(h))
+	return err == nil, err
+}
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Email, Password string }
+	if !decode(w, r, &in) {
+		return
+	}
+	var u user
+	var hash string
+	err := s.st.Pool.QueryRow(r.Context(), `SELECT id,email,role,password_hash FROM users WHERE email=$1`,
+		strings.ToLower(strings.TrimSpace(in.Email))).Scan(&u.ID, &u.Email, &u.Role, &hash)
+	if err == nil {
+		err = bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password))
+	} else {
+		// Stesso tempo di risposta anche per email inesistenti.
+		bcrypt.CompareHashAndPassword(dummyHash, []byte(in.Password))
+	}
+	if err != nil {
+		fail(w, http.StatusUnauthorized, "email o password errati")
+		return
+	}
+	b := make([]byte, 32)
+	rand.Read(b)
+	tok := hex.EncodeToString(b)
+	exp := time.Now().Add(sessionTTL)
+	if _, err := s.st.Pool.Exec(r.Context(), `INSERT INTO sessions(token,user_id,expires_at) VALUES($1,$2,$3)`, tok, u.ID, exp); err != nil {
+		s.internal(w, err)
+		return
+	}
+	s.st.Pool.Exec(r.Context(), `DELETE FROM sessions WHERE expires_at < now()`)
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: tok, Path: "/", Expires: exp,
+		HttpOnly: true, Secure: s.secure, SameSite: http.SameSiteLaxMode})
+	reply(w, u)
+}
+
+func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(cookieName); err == nil {
+		s.st.Pool.Exec(r.Context(), `DELETE FROM sessions WHERE token=$1`, c.Value)
+	}
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: s.secure, SameSite: http.SameSiteLaxMode})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) me(w http.ResponseWriter, r *http.Request) { reply(w, currentUser(r)) }
+
+// auth richiede una sessione valida; admin=true richiede il ruolo amministratore.
+func (s *Server) auth(admin bool, h http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := r.Cookie(cookieName)
+		if err != nil {
+			fail(w, http.StatusUnauthorized, "accesso richiesto")
+			return
+		}
+		var u user
+		err = s.st.Pool.QueryRow(r.Context(), `SELECT u.id,u.email,u.role FROM sessions s JOIN users u ON u.id=s.user_id
+			WHERE s.token=$1 AND s.expires_at > now()`, c.Value).Scan(&u.ID, &u.Email, &u.Role)
+		if err != nil {
+			fail(w, http.StatusUnauthorized, "sessione scaduta")
+			return
+		}
+		if admin && u.Role != "admin" {
+			fail(w, http.StatusForbidden, "serve il ruolo amministratore")
+			return
+		}
+		// Le richieste che modificano dati devono essere JSON: un modulo
+		// inviato da un altro sito non può impostare questo tipo senza CORS.
+		if r.Method != http.MethodGet && r.ContentLength > 0 && !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			fail(w, http.StatusUnsupportedMediaType, "serve Content-Type application/json")
+			return
+		}
+		h(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, u)))
+	})
+}
+
+func currentUser(r *http.Request) user { u, _ := r.Context().Value(ctxKey{}).(user); return u }
+
+func reply(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(v)
+}
+
+func fail(w http.ResponseWriter, code int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+func (s *Server) internal(w http.ResponseWriter, err error) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		fail(w, http.StatusNotFound, "non trovato")
+		return
+	}
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.Code == "23503" {
+		fail(w, http.StatusBadRequest, "riferimento a un elemento inesistente")
+		return
+	}
+	s.log.Error("errore API", "err", err)
+	fail(w, http.StatusInternalServerError, "errore interno")
+}
+
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		fail(w, http.StatusBadRequest, "JSON non valido: "+err.Error())
+		return false
+	}
+	return true
+}
+
+func pathID(w http.ResponseWriter, r *http.Request, name string) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue(name), 10, 64)
+	if err != nil {
+		fail(w, http.StatusBadRequest, "id non valido")
+		return 0, false
+	}
+	return id, true
+}

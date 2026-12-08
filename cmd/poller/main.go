@@ -14,6 +14,7 @@ import (
 	"github.com/Rikiriki1982/newdude/internal/discovery"
 	"github.com/Rikiriki1982/newdude/internal/probe"
 	"github.com/Rikiriki1982/newdude/internal/scheduler"
+	"github.com/Rikiriki1982/newdude/internal/secret"
 	"github.com/Rikiriki1982/newdude/internal/store"
 )
 
@@ -29,6 +30,10 @@ func main() {
 		os.Exit(1)
 	}
 	defer st.Close()
+	if st.Secrets, err = secret.New(cfg.SecretKey); err != nil {
+		log.Error("SECRET_KEY", "err", err)
+		os.Exit(1)
+	}
 	if err := st.Migrate(ctx); err != nil {
 		log.Error("migrazioni", "err", err)
 		os.Exit(1)

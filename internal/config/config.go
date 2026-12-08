@@ -12,6 +12,11 @@ type Config struct {
 	PrivilegedPing bool
 	StatusAddr     string // indirizzo dell'endpoint di stato, vuoto = disattivato
 	MNDPAddr       string // vuoto = scoperta MNDP disattivata
+	SecretKey      string // chiave per cifrare le credenziali dei dispositivi
+	HTTPAddr       string // indirizzo del server web
+	AdminEmail     string // primo amministratore, creato se non esistono utenti
+	AdminPassword  string
+	SecureCookies  bool   // true dietro HTTPS
 }
 
 func FromEnv() Config {
@@ -21,6 +26,11 @@ func FromEnv() Config {
 		PrivilegedPing: env("PING_PRIVILEGED", "true") == "true",
 		StatusAddr:     env("POLLER_STATUS_ADDR", ":9101"),
 		MNDPAddr:       env("MNDP_ADDR", ":5678"),
+		SecretKey:      env("SECRET_KEY", ""),
+		HTTPAddr:       env("HTTP_ADDR", ":8080"),
+		AdminEmail:     env("ADMIN_EMAIL", ""),
+		AdminPassword:  env("ADMIN_PASSWORD", ""),
+		SecureCookies:  env("SECURE_COOKIES", "false") == "true",
 	}
 }
 

@@ -11,13 +11,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Rikiriki1982/newdude/internal/secret"
 )
 
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
 
 type Store struct {
-	Pool *pgxpool.Pool
+	Pool    *pgxpool.Pool
+	Secrets *secret.Box // nil = credenziali in chiaro
 }
 
 func Open(ctx context.Context, dsn string) (*Store, error) {
@@ -94,6 +97,7 @@ type ProbeSpec struct {
 	APIScheme     string
 	APIPort       int
 	SNMPCommunity string
+	CredErr       string // credenziali non decifrabili
 }
 
 func (s *Store) LoadProbes(ctx context.Context) ([]ProbeSpec, error) {
@@ -114,6 +118,14 @@ func (s *Store) LoadProbes(ctx context.Context) ([]ProbeSpec, error) {
 		if err := rows.Scan(&p.ID, &p.DeviceID, &p.DeviceName, &p.Address, &p.Kind, &p.Port, &iv, &to,
 			&p.APIUser, &p.APIPass, &p.APIScheme, &p.APIPort, &p.SNMPCommunity); err != nil {
 			return nil, err
+		}
+		// Una credenziale illeggibile non blocca le altre sonde:
+		// la sonda risulterà "unknown" con il motivo.
+		if p.APIPass, err = s.Secrets.Open(p.APIPass); err != nil {
+			p.CredErr = err.Error()
+		}
+		if p.SNMPCommunity, err = s.Secrets.Open(p.SNMPCommunity); err != nil {
+			p.CredErr = err.Error()
 		}
 		p.Interval = time.Duration(iv) * time.Second
 		p.Timeout = time.Duration(to) * time.Millisecond

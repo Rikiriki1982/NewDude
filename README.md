@@ -1,6 +1,18 @@
 # Nuovo Dude (nome provvisorio)
 
-Monitoraggio e mappa di reti MikroTik, come web app self-hosted. Questo repository contiene per ora il **motore di monitoraggio** (passo 2 del piano): il poller che interroga i dispositivi e salva metriche, stati ed eventi in PostgreSQL/TimescaleDB. L'interfaccia web arriva nel passo 3.
+Monitoraggio e mappa di reti MikroTik, come web app self-hosted. Due programmi Go condividono un database PostgreSQL/TimescaleDB:
+
+- **poller** (`cmd/poller`): interroga i dispositivi e salva metriche, stati ed eventi.
+- **server** (`cmd/server`): API REST e WebSocket più l'interfaccia web React (`web/`), incorporata nel binario.
+
+## Interfaccia web
+
+- **Mappa**: più mappe, dispositivi trascinabili, collegamenti colorati per stato con il traffico dell'interfaccia scelta. Doppio clic su un nodo apre il dispositivo.
+- **Dispositivi**: elenco con stato in tempo reale, aggiunta con sonde predefinite, credenziali cifrate nel database (AES-GCM, chiave in `SECRET_KEY`).
+- **Dettaglio**: sonde con ultimo esito, grafici di CPU, memoria, latenza e traffico (1 ora, 24 ore, 7 e 30 giorni), eventi del dispositivo.
+- **Eventi**: cambi di stato aggiornati in tempo reale.
+- **Scoperta**: MikroTik trovati via MNDP, da aggiungere con un clic.
+- Utenti con ruolo amministratore o sola lettura.
 
 ## Cosa fa il poller
 
@@ -19,15 +31,11 @@ Monitoraggio e mappa di reti MikroTik, come web app self-hosted. Questo reposito
 ## Avvio con Docker
 
 ```sh
-docker compose up -d
+cp .env.example .env   # poi cambia password e SECRET_KEY
+docker compose up -d --build
 ```
 
-Poi aggiungi un dispositivo e le sue sonde (l'interfaccia web lo farà al posto tuo):
-
-```sql
-INSERT INTO devices(name, address, api_user, api_pass) VALUES ('Sede', '192.168.88.1', 'monitor', 'password');
-INSERT INTO probes(device_id, kind, interval_s) VALUES (1, 'ping', 30), (1, 'routeros', 60);
-```
+Apri `http://server:8080` ed entra con `ADMIN_EMAIL` e `ADMIN_PASSWORD`. Per l'accesso da Internet metti davanti un proxy HTTPS (per esempio Caddy) e imposta `SECURE_COOKIES=true`.
 
 Sul router crea un utente in sola lettura e abilita il servizio `www-ssl` (API REST):
 
@@ -40,11 +48,13 @@ Sul router crea un utente in sola lettura e abilita il servizio `www-ssl` (API R
 ## Sviluppo e test di carico
 
 ```sh
+cd web && npm install && npm run build && cd ..   # interfaccia (oppure npm run dev con proxy su :8080)
+ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD=prova SECRET_KEY=dev go run ./cmd/server
 go test ./...
 # 1.000 router finti sulle porte 20000-20999, registrati nel database:
 go run ./cmd/simulator -n 1000 -seed -interval 30
 # in un altro terminale:
-PING_PRIVILEGED=false go run ./cmd/poller
+SECRET_KEY=dev PING_PRIVILEGED=false go run ./cmd/poller
 curl localhost:9101/healthz
 ```
 
@@ -59,7 +69,8 @@ Opzioni del simulatore: `-fail` percentuale di dispositivi guasti, `-latency` la
 
 ## Da fare
 
-- Cifratura delle credenziali con una chiave fuori dal database.
+- Notifiche via email e Telegram.
+- Gestione utenti dall'interfaccia (per ora solo il primo amministratore da `.env`).
+- Driver UISP.
 - SNMP v3 e sonde HTTP e DNS.
 - Lettura dei vicini via API e scansione di subnet.
-- API e interfaccia web (passo 3).

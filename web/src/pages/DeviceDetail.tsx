@@ -1,0 +1,191 @@
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useNavigate, useParams } from 'react-router-dom'
+import { ago, api, statusLabel, type Device, type NetEvent, type Probe, type Series } from '../api'
+import { useLive } from '../live'
+import { useIsAdmin } from '../App'
+import Chart from '../components/Chart'
+import { DeviceForm } from './Devices'
+
+const ranges = [
+  { label: '1 ora', s: 3600 }, { label: '24 ore', s: 86400 }, { label: '7 giorni', s: 7 * 86400 }, { label: '30 giorni', s: 30 * 86400 },
+]
+const probeLabel: Record<string, string> = { ping: 'Ping', tcp: 'Porta TCP', routeros: 'API RouterOS', snmp: 'SNMP' }
+
+export default function DeviceDetail() {
+  const id = Number(useParams().id)
+  const navigate = useNavigate()
+  const isAdmin = useIsAdmin()
+  const live = useLive()
+  const [data, setData] = useState<{ device: Device; probes: Probe[] } | null>(null)
+  const [events, setEvents] = useState<NetEvent[]>([])
+  const [editing, setEditing] = useState(false)
+  const [error, setError] = useState('')
+
+  const load = useCallback(() => {
+    api.device(id).then(setData).catch(e => setError(e.message))
+    api.events(id).then(setEvents).catch(() => {})
+  }, [id])
+  useEffect(() => { load() }, [load])
+
+  // Ricarica quando arriva un evento di questo dispositivo.
+  const lastLive = live.events.find(e => e.device_id === id)?.id
+  useEffect(() => { if (lastLive) load() }, [lastLive, load])
+
+  if (error) return <p className="error">{error}</p>
+  if (!data) return <p className="muted">Caricamento…</p>
+  const { device, probes } = data
+  const st = live.status[device.id] ?? device.status
+
+  const remove = async () => {
+    if (!window.confirm(`Eliminare ${device.name} e tutto il suo storico?`)) return
+    await api.deleteDevice(device.id)
+    navigate('/dispositivi')
+  }
+
+  return (
+    <div className="page">
+      <div className="page-head">
+        <h1><span className={`dot big ${st}`} /> {device.name}</h1>
+        <span className="muted mono">{device.address}</span>
+        {isAdmin && <>
+          <button className="secondary" onClick={() => setEditing(e => !e)}>{editing ? 'Annulla' : 'Modifica'}</button>
+          <button className="danger" onClick={remove}>Elimina</button>
+        </>}
+      </div>
+      {editing && <DeviceForm device={device} onDone={() => { setEditing(false); load() }} />}
+
+      <section>
+        <h2>Sonde</h2>
+        <table>
+          <thead><tr><th>Stato</th><th>Tipo</th><th>Intervallo</th><th>Ultimo controllo</th><th>Dettaglio</th>{isAdmin && <th />}</tr></thead>
+          <tbody>
+            {probes.map(p => (
+              <tr key={p.id}>
+                <td><span className={`dot ${p.status}`} /> {statusLabel[p.status]}</td>
+                <td>{probeLabel[p.kind] ?? p.kind}{p.port ? ` ${p.port}` : ''}</td>
+                <td>{p.interval_s} s</td>
+                <td>{ago(p.checked_at)}</td>
+                <td className="small">{p.message ?? ''}</td>
+                {isAdmin && <td><button className="link" onClick={() => api.deleteProbe(p.id).then(load)}>Rimuovi</button></td>}
+              </tr>
+            ))}
+            {probes.length === 0 && <tr><td colSpan={6} className="muted">Nessuna sonda.</td></tr>}
+          </tbody>
+        </table>
+        {isAdmin && <AddProbe deviceId={device.id} onAdded={load} />}
+      </section>
+
+      <Charts probes={probes} />
+
+      <section>
+        <h2>Eventi recenti</h2>
+        <EventList events={events} />
+      </section>
+    </div>
+  )
+}
+
+function AddProbe({ deviceId, onAdded }: { deviceId: number; onAdded: () => void }) {
+  const [kind, setKind] = useState('tcp')
+  const [port, setPort] = useState('')
+  const [interval, setInterval] = useState('60')
+  const [error, setError] = useState('')
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    try {
+      await api.createProbe(deviceId, { kind, port: port ? Number(port) : null, interval_s: Number(interval) })
+      setPort('')
+      setError('')
+      onAdded()
+    } catch (err) {
+      setError((err as Error).message)
+    }
+  }
+  return (
+    <form className="row inline-form" onSubmit={submit}>
+      <select value={kind} onChange={e => setKind(e.target.value)} aria-label="Tipo di sonda">
+        {Object.entries(probeLabel).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+      </select>
+      {kind === 'tcp' && <input placeholder="Porta" inputMode="numeric" value={port} onChange={e => setPort(e.target.value)} required size={6} />}
+      <select value={interval} onChange={e => setInterval(e.target.value)} aria-label="Intervallo">
+        {[15, 30, 60, 120, 300].map(s => <option key={s} value={s}>ogni {s} s</option>)}
+      </select>
+      <button type="submit" className="secondary">Aggiungi sonda</button>
+      {error && <span className="error small">{error}</span>}
+    </form>
+  )
+}
+
+const metricLabel = (n: string) => {
+  const m: Record<string, string> = {
+    'cpu.load_pct': 'CPU', 'mem.used_pct': 'Memoria usata', 'uptime_s': 'Uptime',
+    'ping.rtt_ms': 'Latenza ping', 'ping.loss_pct': 'Perdita pacchetti', 'tcp.connect_ms': 'Tempo di connessione',
+  }
+  if (m[n]) return m[n]
+  const r = n.match(/^if\.(.+)\.(rx_bytes|tx_bytes|running)$/)
+  if (r) return `${r[1]} ${r[2] === 'rx_bytes' ? 'ricevuto' : r[2] === 'tx_bytes' ? 'trasmesso' : 'collegata'}`
+  return n
+}
+
+function Charts({ probes }: { probes: Probe[] }) {
+  const [options, setOptions] = useState<{ probe: number; name: string }[]>([])
+  const [pick, setPick] = useState('')
+  const [range, setRange] = useState(3600)
+  const [series, setSeries] = useState<Series | null>(null)
+
+  useEffect(() => {
+    Promise.all(probes.map(p => api.metricNames(p.id).then(ns => ns.map(name => ({ probe: p.id, name })))))
+      .then(r => {
+        const all = r.flat().filter(o => !o.name.endsWith('.running'))
+        setOptions(all)
+        const first = all.find(o => o.name === 'cpu.load_pct') ?? all.find(o => o.name === 'ping.rtt_ms') ?? all[0]
+        setPick(cur => cur || (first ? `${first.probe}|${first.name}` : ''))
+      }).catch(() => {})
+  }, [probes])
+
+  useEffect(() => {
+    if (!pick) return
+    const [p, name] = pick.split('|')
+    const load = () => api.metrics(Number(p), name, range).then(setSeries).catch(() => {})
+    load()
+    const t = window.setInterval(load, 30000)
+    return () => window.clearInterval(t)
+  }, [pick, range])
+
+  return (
+    <section>
+      <div className="page-head">
+        <h2>Grafici</h2>
+        {options.length > 0 && <select value={pick} onChange={e => setPick(e.target.value)} aria-label="Metrica">
+          {options.map(o => <option key={`${o.probe}|${o.name}`} value={`${o.probe}|${o.name}`}>{metricLabel(o.name)}</option>)}
+        </select>}
+        <div className="seg">
+          {ranges.map(r => <button key={r.s} className={r.s === range ? 'on' : ''} onClick={() => setRange(r.s)}>{r.label}</button>)}
+        </div>
+      </div>
+      {options.length === 0 ? <p className="muted">Ancora nessuna metrica: i dati arrivano dopo il primo controllo.</p>
+        : series && <Chart series={series} label={metricLabel(series.name)} />}
+    </section>
+  )
+}
+
+export function EventList({ events, showDevice }: { events: NetEvent[]; showDevice?: boolean }) {
+  const navigate = useNavigate()
+  if (events.length === 0) return <p className="muted">Nessun evento.</p>
+  return (
+    <table>
+      <thead><tr><th>Quando</th>{showDevice && <th>Dispositivo</th>}<th>Sonda</th><th>Cambio</th><th>Dettaglio</th></tr></thead>
+      <tbody>
+        {events.map(e => (
+          <tr key={e.id} className={showDevice ? 'clickable' : ''} onClick={() => showDevice && navigate(`/dispositivi/${e.device_id}`)}>
+            <td>{new Date(e.at).toLocaleString('it-IT')}</td>
+            {showDevice && <td>{e.device_name}</td>}
+            <td>{probeLabel[e.probe_kind] ?? e.probe_kind}</td>
+            <td><span className={`dot ${e.new_status}`} /> {statusLabel[e.old_status]} → {statusLabel[e.new_status]}</td>
+            <td className="small">{e.message ?? ''}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}

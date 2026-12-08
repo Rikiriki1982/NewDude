@@ -49,6 +49,9 @@ func (r Registry) Run(ctx context.Context, p store.ProbeSpec) Result {
 	if !ok {
 		return Result{Status: StatusUnknown, Message: fmt.Sprintf("tipo di sonda sconosciuto: %s", p.Kind)}
 	}
+	if p.CredErr != "" && (p.Kind == "routeros" || p.Kind == "snmp") {
+		return Result{Status: StatusUnknown, Message: p.CredErr}
+	}
 	return pr.Probe(ctx, p)
 }
 

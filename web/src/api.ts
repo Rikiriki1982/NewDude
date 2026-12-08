@@ -1,0 +1,106 @@
+// Client minimo per l'API del server Go.
+
+export type Status = 'up' | 'down' | 'unknown'
+
+export interface User { id: number; email: string; role: 'admin' | 'viewer' }
+
+export interface Device {
+  id: number; name: string; address: string; kind: string
+  mac: string | null; model: string | null; os_version: string | null
+  api_user: string | null; api_scheme: string; api_port: number | null
+  has_api_pass: boolean; has_snmp: boolean; status: Status
+}
+
+export interface Probe {
+  id: number; kind: string; port: number | null; interval_s: number; timeout_ms: number
+  enabled: boolean; status: Status; message: string | null
+  checked_at: string | null; changed_at: string | null
+}
+
+export interface MapNode { id: number; device_id: number; name: string; address: string; status: Status; x: number; y: number }
+export interface MapLink { id: number; node_a: number; node_b: number; probe_id: number | null; iface: string | null; rx_bps: number | null; tx_bps: number | null }
+export interface NetMap { id: number; name: string; nodes: MapNode[]; links: MapLink[] }
+
+export interface NetEvent {
+  id: number; device_id: number; device_name: string; probe_kind: string
+  old_status: Status; new_status: Status; message: string | null; at: string
+}
+
+export interface Discovered {
+  mac: string; address: string | null; identity: string | null; platform: string | null
+  version: string | null; board: string | null; interface: string | null
+  source: string; last_seen: string; known: boolean
+}
+
+export interface Series { name: string; unit: string; step: number; points: { t: number; v: number | null }[] }
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) { super(message) }
+}
+
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch('/api' + path, {
+    method,
+    credentials: 'same-origin',
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  })
+  if (res.status === 204) return undefined as T
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    if (res.status === 401 && path !== '/login') window.dispatchEvent(new Event('nd:logout'))
+    throw new ApiError(res.status, data.error ?? `Errore ${res.status}`)
+  }
+  return data as T
+}
+
+export const api = {
+  login: (email: string, password: string) => call<User>('POST', '/login', { email, password }),
+  logout: () => call<void>('POST', '/logout'),
+  me: () => call<User>('GET', '/me'),
+
+  devices: () => call<Device[]>('GET', '/devices'),
+  device: (id: number) => call<{ device: Device; probes: Probe[] }>('GET', `/devices/${id}`),
+  createDevice: (d: Record<string, unknown>) => call<{ id: number }>('POST', '/devices', d),
+  updateDevice: (id: number, d: Record<string, unknown>) => call<void>('PUT', `/devices/${id}`, d),
+  deleteDevice: (id: number) => call<void>('DELETE', `/devices/${id}`),
+  createProbe: (deviceId: number, p: Record<string, unknown>) => call<{ id: number }>('POST', `/devices/${deviceId}/probes`, p),
+  deleteProbe: (id: number) => call<void>('DELETE', `/probes/${id}`),
+
+  events: (device?: number) => call<NetEvent[]>('GET', '/events' + (device ? `?device=${device}` : '')),
+  metricNames: (probe: number) => call<string[]>('GET', `/probes/${probe}/metric-names`),
+  metrics: (probe: number, name: string, range: number) =>
+    call<Series>('GET', `/metrics?probe=${probe}&name=${encodeURIComponent(name)}&range=${range}`),
+
+  discovered: () => call<Discovered[]>('GET', '/discovered'),
+  adopt: (mac: string) => call<{ id: number }>('POST', `/discovered/${encodeURIComponent(mac)}/adopt`),
+
+  maps: () => call<{ id: number; name: string; nodes: number }[]>('GET', '/maps'),
+  map: (id: number) => call<NetMap>('GET', `/maps/${id}`),
+  createMap: (name: string) => call<{ id: number }>('POST', '/maps', { name }),
+  deleteMap: (id: number) => call<void>('DELETE', `/maps/${id}`),
+  addNode: (map: number, device_id: number, x: number, y: number) => call<{ id: number }>('POST', `/maps/${map}/nodes`, { device_id, x, y }),
+  moveNode: (map: number, node: number, x: number, y: number) => call<void>('PUT', `/maps/${map}/nodes/${node}`, { x, y }),
+  deleteNode: (map: number, node: number) => call<void>('DELETE', `/maps/${map}/nodes/${node}`),
+  addLink: (map: number, l: { node_a: number; node_b: number; probe_id?: number; iface?: string }) => call<{ id: number }>('POST', `/maps/${map}/links`, l),
+  deleteLink: (map: number, link: number) => call<void>('DELETE', `/maps/${map}/links/${link}`),
+}
+
+export const statusLabel: Record<Status, string> = { up: 'Attivo', down: 'Giù', unknown: 'Sconosciuto' }
+
+export function formatBps(v: number | null | undefined): string {
+  if (v == null) return '–'
+  const u = ['bps', 'kbps', 'Mbps', 'Gbps']
+  let i = 0
+  while (v >= 1000 && i < u.length - 1) { v /= 1000; i++ }
+  return `${v.toFixed(v < 10 && i > 0 ? 1 : 0)} ${u[i]}`
+}
+
+export function ago(iso: string | null): string {
+  if (!iso) return 'mai'
+  const s = Math.round((Date.now() - new Date(iso).getTime()) / 1000)
+  if (s < 60) return `${s} s fa`
+  if (s < 3600) return `${Math.round(s / 60)} min fa`
+  if (s < 86400) return `${Math.round(s / 3600)} h fa`
+  return new Date(iso).toLocaleString('it-IT')
+}
