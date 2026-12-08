@@ -105,3 +105,11 @@ tr.clickable:hover td { background: var(--panel); }
 .react-flow__controls button svg { fill: var(--text); }
 .react-flow__controls { border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .react-flow__minimap { border: 1px solid var(--line); border-radius: 6px; }
+.stack { display: flex; flex-direction: column; gap: 14px; }
+.stack h2 { margin: 0; }
+.stack p { margin: 0; }
+.sub-card { border: 1px solid var(--line); border-radius: 8px; padding: 16px; background: var(--bg); }
+label.inline { flex-direction: row; align-items: center; gap: 8px; color: var(--text); font-size: 14px; }
+label.check { flex-direction: row; align-items: center; gap: 8px; color: var(--text); font-size: 14px; }
+label.check input { width: 16px; height: 16px; accent-color: var(--accent); }
+.muted-badge { background: var(--panel-2); color: var(--muted); border: 1px solid var(--line); font-size: 12px; padding: 3px 8px; }

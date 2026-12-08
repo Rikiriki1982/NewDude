@@ -12,7 +12,8 @@ Monitoraggio e mappa di reti MikroTik, come web app self-hosted. Due programmi G
 - **Dettaglio**: sonde con ultimo esito, grafici di CPU, memoria, latenza e traffico (1 ora, 24 ore, 7 e 30 giorni), eventi del dispositivo.
 - **Eventi**: cambi di stato aggiornati in tempo reale.
 - **Scoperta**: MikroTik trovati via MNDP, da aggiungere con un clic.
-- Utenti con ruolo amministratore o sola lettura.
+- **Impostazioni**: canali di notifica email (SMTP) e Telegram con pulsante di prova, ritardo prima dell'avviso, avviso di ritorno alla normalità; utenti con ruolo amministratore o sola lettura; cambio della propria password.
+- **Notifiche**: un messaggio per guasto, oppure un riepilogo se cadono più di 5 dispositivi insieme. Ogni dispositivo si può silenziare per 1 ora, 4 ore, 24 ore o 7 giorni.
 
 ## Cosa fa il poller
 
@@ -69,8 +70,6 @@ Opzioni del simulatore: `-fail` percentuale di dispositivi guasti, `-latency` la
 
 ## Da fare
 
-- Notifiche via email e Telegram.
-- Gestione utenti dall'interfaccia (per ora solo il primo amministratore da `.env`).
 - Driver UISP.
 - SNMP v3 e sonde HTTP e DNS.
 - Lettura dei vicini via API e scansione di subnet.

@@ -16,7 +16,7 @@ type Config struct {
 	HTTPAddr       string // indirizzo del server web
 	AdminEmail     string // primo amministratore, creato se non esistono utenti
 	AdminPassword  string
-	SecureCookies  bool   // true dietro HTTPS
+	SecureCookies  bool // true dietro HTTPS
 }
 
 func FromEnv() Config {

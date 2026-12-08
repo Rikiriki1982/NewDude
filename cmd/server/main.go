@@ -13,6 +13,7 @@ import (
 
 	"github.com/Rikiriki1982/newdude/internal/api"
 	"github.com/Rikiriki1982/newdude/internal/config"
+	"github.com/Rikiriki1982/newdude/internal/notify"
 	"github.com/Rikiriki1982/newdude/internal/secret"
 	"github.com/Rikiriki1982/newdude/internal/store"
 	"github.com/Rikiriki1982/newdude/web"
@@ -55,6 +56,7 @@ func main() {
 	}
 	srv := api.New(st, log, cfg.SecureCookies, static)
 	go srv.Run(ctx)
+	go notify.NewNotifier(st, log).Run(ctx)
 
 	httpSrv := &http.Server{Addr: cfg.HTTPAddr, Handler: srv, ReadHeaderTimeout: 10 * time.Second}
 	go func() {

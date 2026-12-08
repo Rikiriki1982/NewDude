@@ -8,6 +8,7 @@ import Devices from './pages/Devices'
 import DeviceDetail from './pages/DeviceDetail'
 import Events from './pages/Events'
 import Discovery from './pages/Discovery'
+import Settings from './pages/Settings'
 
 const UserContext = createContext<User | null>(null)
 export const useUser = () => useContext(UserContext)!
@@ -40,6 +41,7 @@ export default function App() {
               <Route path="/dispositivi/:id" element={<DeviceDetail />} />
               <Route path="/eventi" element={<Events />} />
               <Route path="/scoperta" element={<Discovery />} />
+              <Route path="/impostazioni" element={<Settings />} />
               <Route path="*" element={<p className="muted">Pagina non trovata.</p>} />
             </Routes>
           </main>
@@ -62,6 +64,7 @@ function Sidebar({ onLogout }: { onLogout: () => void }) {
       </NavLink>
       <NavLink to="/eventi">Eventi</NavLink>
       <NavLink to="/scoperta">Scoperta</NavLink>
+      <NavLink to="/impostazioni">Impostazioni</NavLink>
       <div className="sidebar-foot">
         <span className={'dot ' + (connected ? 'up' : 'unknown')} title={connected ? 'Aggiornamenti in tempo reale attivi' : 'Riconnessione…'} />
         <span className="muted small">{user.email}</span>

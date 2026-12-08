@@ -36,13 +36,13 @@ func (SNMP) Probe(ctx context.Context, p store.ProbeSpec) Result {
 		MaxRepetitions: 20,
 	}
 	if err := g.Connect(); err != nil {
-		return down("SNMP: %v", err)
+		return down("%v", err)
 	}
 	defer g.Conn.Close()
 
 	pkt, err := g.Get([]string{oidSysUpTime})
 	if err != nil {
-		return down("SNMP: %v", err)
+		return down("%v", err)
 	}
 	var samples []Sample
 	for _, v := range pkt.Variables {

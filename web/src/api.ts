@@ -8,8 +8,15 @@ export interface Device {
   id: number; name: string; address: string; kind: string
   mac: string | null; model: string | null; os_version: string | null
   api_user: string | null; api_scheme: string; api_port: number | null
-  has_api_pass: boolean; has_snmp: boolean; status: Status
+  has_api_pass: boolean; has_snmp: boolean; status: Status; muted_until: string | null
 }
+
+export interface Channel {
+  id: number; kind: 'email' | 'telegram'; name: string; enabled: boolean
+  config: Record<string, string>; secrets_set: string[]
+}
+export interface NotifySettings { delay_s: number; recovery: boolean }
+export interface UserRow extends User { created_at: string }
 
 export interface Probe {
   id: number; kind: string; port: number | null; interval_s: number; timeout_ms: number
@@ -74,6 +81,22 @@ export const api = {
 
   discovered: () => call<Discovered[]>('GET', '/discovered'),
   adopt: (mac: string) => call<{ id: number }>('POST', `/discovered/${encodeURIComponent(mac)}/adopt`),
+
+  muteDevice: (id: number, minutes: number) => call<void>('PUT', `/devices/${id}/mute`, { minutes }),
+
+  channels: () => call<Channel[]>('GET', '/channels'),
+  createChannel: (c: { kind: string; name: string; config: Record<string, string> }) => call<{ id: number }>('POST', '/channels', c),
+  updateChannel: (id: number, c: { name: string; enabled: boolean; config: Record<string, string> }) => call<void>('PUT', `/channels/${id}`, c),
+  deleteChannel: (id: number) => call<void>('DELETE', `/channels/${id}`),
+  testChannel: (id: number) => call<{ ok: boolean; error?: string }>('POST', `/channels/${id}/test`),
+  notifySettings: () => call<NotifySettings>('GET', '/settings/notify'),
+  saveNotifySettings: (s: NotifySettings) => call<void>('PUT', '/settings/notify', s),
+
+  users: () => call<UserRow[]>('GET', '/users'),
+  createUser: (u: { email: string; password: string; role: string }) => call<{ id: number }>('POST', '/users', u),
+  updateUser: (id: number, u: { role: string; password?: string }) => call<void>('PUT', `/users/${id}`, u),
+  deleteUser: (id: number) => call<void>('DELETE', `/users/${id}`),
+  changePassword: (old_password: string, new_password: string) => call<void>('PUT', '/me/password', { old_password, new_password }),
 
   maps: () => call<{ id: number; name: string; nodes: number }[]>('GET', '/maps'),
   map: (id: number) => call<NetMap>('GET', `/maps/${id}`),

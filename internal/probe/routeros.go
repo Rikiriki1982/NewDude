@@ -66,7 +66,7 @@ func (r *RouterOS) Probe(ctx context.Context, p store.ProbeSpec) Result {
 
 	var res map[string]string
 	if err := r.get(ctx, p, "/system/resource", &res); err != nil {
-		return down("API RouterOS: %v", err)
+		return down("%v", err)
 	}
 	var samples []Sample
 	if v, ok := num(res["cpu-load"]); ok {

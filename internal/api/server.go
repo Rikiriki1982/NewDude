@@ -81,6 +81,21 @@ func New(st *store.Store, log *slog.Logger, secureCookies bool, static fs.FS) *S
 
 	s.mux.Handle("GET /api/live", s.auth(false, s.hub.serveWS))
 
+	s.mux.Handle("PUT /api/devices/{id}/mute", s.auth(true, s.muteDevice))
+	s.mux.Handle("GET /api/channels", s.auth(true, s.listChannels))
+	s.mux.Handle("POST /api/channels", s.auth(true, s.createChannel))
+	s.mux.Handle("PUT /api/channels/{id}", s.auth(true, s.updateChannel))
+	s.mux.Handle("DELETE /api/channels/{id}", s.auth(true, s.deleteChannel))
+	s.mux.Handle("POST /api/channels/{id}/test", s.auth(true, s.testChannel))
+	s.mux.Handle("GET /api/settings/notify", s.auth(false, s.getNotifySettings))
+	s.mux.Handle("PUT /api/settings/notify", s.auth(true, s.putNotifySettings))
+
+	s.mux.Handle("GET /api/users", s.auth(true, s.listUsers))
+	s.mux.Handle("POST /api/users", s.auth(true, s.createUser))
+	s.mux.Handle("PUT /api/users/{id}", s.auth(true, s.updateUser))
+	s.mux.Handle("DELETE /api/users/{id}", s.auth(true, s.deleteUser))
+	s.mux.Handle("PUT /api/me/password", s.auth(false, s.changeOwnPassword))
+
 	if static != nil {
 		s.mux.Handle("/", spa(static))
 	}

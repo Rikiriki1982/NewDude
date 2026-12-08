@@ -47,7 +47,16 @@ export default function DeviceDetail() {
       <div className="page-head">
         <h1><span className={`dot big ${st}`} /> {device.name}</h1>
         <span className="muted mono">{device.address}</span>
+        {device.muted_until && <span className="badge muted-badge">Notifiche silenziate fino alle {new Date(device.muted_until).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</span>}
         {isAdmin && <>
+          <select value="" aria-label="Silenzia notifiche" onChange={e => { if (e.target.value !== '') api.muteDevice(device.id, Number(e.target.value)).then(load) }}>
+            <option value="">{device.muted_until ? 'Notifiche silenziate…' : 'Silenzia notifiche…'}</option>
+            {device.muted_until && <option value="0">Riattiva ora</option>}
+            <option value="60">per 1 ora</option>
+            <option value="240">per 4 ore</option>
+            <option value="1440">per 24 ore</option>
+            <option value="10080">per 7 giorni</option>
+          </select>
           <button className="secondary" onClick={() => setEditing(e => !e)}>{editing ? 'Annulla' : 'Modifica'}</button>
           <button className="danger" onClick={remove}>Elimina</button>
         </>}

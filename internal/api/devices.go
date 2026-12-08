@@ -9,19 +9,20 @@ import (
 )
 
 type device struct {
-	ID         int64   `json:"id"`
-	Name       string  `json:"name"`
-	Address    string  `json:"address"`
-	Kind       string  `json:"kind"`
-	MAC        *string `json:"mac"`
-	Model      *string `json:"model"`
-	OSVersion  *string `json:"os_version"`
-	APIUser    *string `json:"api_user"`
-	APIScheme  string  `json:"api_scheme"`
-	APIPort    *int    `json:"api_port"`
-	HasAPIPass bool    `json:"has_api_pass"`
-	HasSNMP    bool    `json:"has_snmp"`
-	Status     string  `json:"status"`
+	ID         int64      `json:"id"`
+	Name       string     `json:"name"`
+	Address    string     `json:"address"`
+	Kind       string     `json:"kind"`
+	MAC        *string    `json:"mac"`
+	Model      *string    `json:"model"`
+	OSVersion  *string    `json:"os_version"`
+	APIUser    *string    `json:"api_user"`
+	APIScheme  string     `json:"api_scheme"`
+	APIPort    *int       `json:"api_port"`
+	HasAPIPass bool       `json:"has_api_pass"`
+	HasSNMP    bool       `json:"has_snmp"`
+	Status     string     `json:"status"`
+	MutedUntil *time.Time `json:"muted_until"`
 }
 
 type probeOut struct {
@@ -50,12 +51,13 @@ const deviceStatusSQL = `
 	GROUP BY d.id`
 
 const deviceCols = `d.id,d.name,d.address,d.kind,d.mac,d.model,d.os_version,d.api_user,d.api_scheme,d.api_port,
-	COALESCE(d.api_pass,'')<>'', COALESCE(d.snmp_community,'')<>'', COALESCE(st.status,'unknown')`
+	COALESCE(d.api_pass,'')<>'', COALESCE(d.snmp_community,'')<>'', COALESCE(st.status,'unknown'),
+	CASE WHEN d.muted_until > now() THEN d.muted_until END`
 
 func scanDevice(row pgx.Row) (device, error) {
 	var d device
 	err := row.Scan(&d.ID, &d.Name, &d.Address, &d.Kind, &d.MAC, &d.Model, &d.OSVersion, &d.APIUser, &d.APIScheme, &d.APIPort,
-		&d.HasAPIPass, &d.HasSNMP, &d.Status)
+		&d.HasAPIPass, &d.HasSNMP, &d.Status, &d.MutedUntil)
 	return d, err
 }
 
@@ -115,7 +117,7 @@ type deviceIn struct {
 	Address       string  `json:"address"`
 	Kind          string  `json:"kind"`
 	APIUser       *string `json:"api_user"`
-	APIPass       *string `json:"api_pass"`       // nil o vuoto = invariata
+	APIPass       *string `json:"api_pass"` // nil o vuoto = invariata
 	APIScheme     string  `json:"api_scheme"`
 	APIPort       *int    `json:"api_port"`
 	SNMPCommunity *string `json:"snmp_community"` // nil o vuoto = invariata
