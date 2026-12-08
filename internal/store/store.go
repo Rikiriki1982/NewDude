@@ -1,0 +1,210 @@
+// Package store gestisce l'accesso a PostgreSQL/TimescaleDB.
+package store
+
+import (
+	"context"
+	"embed"
+	"fmt"
+	"io/fs"
+	"sort"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+//go:embed migrations/*.sql
+var migrationsFS embed.FS
+
+type Store struct {
+	Pool *pgxpool.Pool
+}
+
+func Open(ctx context.Context, dsn string) (*Store, error) {
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("dsn non valido: %w", err)
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("database non raggiungibile: %w", err)
+	}
+	return &Store{Pool: pool}, nil
+}
+
+func (s *Store) Close() { s.Pool.Close() }
+
+// Migrate applica in ordine le migrazioni non ancora eseguite.
+func (s *Store) Migrate(ctx context.Context) error {
+	if _, err := s.Pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`); err != nil {
+		return err
+	}
+	names, err := fs.Glob(migrationsFS, "migrations/*.sql")
+	if err != nil {
+		return err
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		var done bool
+		if err := s.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE name=$1)`, n).Scan(&done); err != nil {
+			return err
+		}
+		if done {
+			continue
+		}
+		sql, err := migrationsFS.ReadFile(n)
+		if err != nil {
+			return err
+		}
+		tx, err := s.Pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, string(sql)); err != nil {
+			tx.Rollback(ctx)
+			return fmt.Errorf("migrazione %s: %w", n, err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations(name) VALUES($1)`, n); err != nil {
+			tx.Rollback(ctx)
+			return err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ProbeSpec è tutto ciò che serve al poller per eseguire una sonda.
+type ProbeSpec struct {
+	ID            int64
+	DeviceID      int64
+	DeviceName    string
+	Address       string
+	Kind          string
+	Port          int
+	Interval      time.Duration
+	Timeout       time.Duration
+	APIUser       string
+	APIPass       string
+	APIScheme     string
+	APIPort       int
+	SNMPCommunity string
+}
+
+func (s *Store) LoadProbes(ctx context.Context) ([]ProbeSpec, error) {
+	rows, err := s.Pool.Query(ctx, `
+		SELECT p.id, d.id, d.name, d.address, p.kind, COALESCE(p.port,0), p.interval_s, p.timeout_ms,
+		       COALESCE(d.api_user,''), COALESCE(d.api_pass,''), d.api_scheme, COALESCE(d.api_port,0),
+		       COALESCE(d.snmp_community,'')
+		FROM probes p JOIN devices d ON d.id = p.device_id
+		WHERE p.enabled`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ProbeSpec
+	for rows.Next() {
+		var p ProbeSpec
+		var iv, to int
+		if err := rows.Scan(&p.ID, &p.DeviceID, &p.DeviceName, &p.Address, &p.Kind, &p.Port, &iv, &to,
+			&p.APIUser, &p.APIPass, &p.APIScheme, &p.APIPort, &p.SNMPCommunity); err != nil {
+			return nil, err
+		}
+		p.Interval = time.Duration(iv) * time.Second
+		p.Timeout = time.Duration(to) * time.Millisecond
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// LoadStates restituisce lo stato salvato di ogni sonda.
+func (s *Store) LoadStates(ctx context.Context) (map[int64]string, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT probe_id, status FROM probe_state`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var st string
+		if err := rows.Scan(&id, &st); err != nil {
+			return nil, err
+		}
+		out[id] = st
+	}
+	return out, rows.Err()
+}
+
+// Metric è un singolo valore misurato.
+type Metric struct {
+	Time    time.Time
+	ProbeID int64
+	Name    string
+	Value   float64
+}
+
+// WriteMetrics inserisce un lotto di metriche con COPY.
+func (s *Store) WriteMetrics(ctx context.Context, ms []Metric) error {
+	if len(ms) == 0 {
+		return nil
+	}
+	_, err := s.Pool.CopyFrom(ctx, pgx.Identifier{"metrics"}, []string{"time", "probe_id", "name", "value"},
+		pgx.CopyFromSlice(len(ms), func(i int) ([]any, error) {
+			m := ms[i]
+			return []any{m.Time, m.ProbeID, m.Name, m.Value}, nil
+		}))
+	return err
+}
+
+// StateUpdate è l'esito di un controllo, da salvare in probe_state.
+type StateUpdate struct {
+	ProbeID   int64
+	Status    string
+	OldStatus string
+	Message   string
+	At        time.Time
+	Changed   bool
+}
+
+// WriteStates aggiorna lo stato delle sonde e registra gli eventi di cambio stato.
+func (s *Store) WriteStates(ctx context.Context, ups []StateUpdate) error {
+	if len(ups) == 0 {
+		return nil
+	}
+	b := &pgx.Batch{}
+	for _, u := range ups {
+		b.Queue(`INSERT INTO probe_state(probe_id,status,message,checked_at,changed_at)
+		         VALUES($1,$2,$3,$4,$4)
+		         ON CONFLICT (probe_id) DO UPDATE SET status=EXCLUDED.status, message=EXCLUDED.message,
+		           checked_at=EXCLUDED.checked_at,
+		           changed_at=CASE WHEN probe_state.status<>EXCLUDED.status THEN EXCLUDED.checked_at ELSE probe_state.changed_at END`,
+			u.ProbeID, u.Status, u.Message, u.At)
+		if u.Changed {
+			b.Queue(`INSERT INTO events(probe_id,old_status,new_status,message,at) VALUES($1,$2,$3,$4,$5)`,
+				u.ProbeID, u.OldStatus, u.Status, u.Message, u.At)
+		}
+	}
+	return s.Pool.SendBatch(ctx, b).Close()
+}
+
+// Discovered è un dispositivo trovato dalla scoperta automatica.
+type Discovered struct {
+	MAC, Address, Identity, Platform, Version, Board, Interface, Source string
+}
+
+func (s *Store) UpsertDiscovered(ctx context.Context, d Discovered) error {
+	_, err := s.Pool.Exec(ctx, `
+		INSERT INTO discovered(mac,address,identity,platform,version,board,interface,source,last_seen)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,now())
+		ON CONFLICT (mac) DO UPDATE SET address=EXCLUDED.address, identity=EXCLUDED.identity,
+		  platform=EXCLUDED.platform, version=EXCLUDED.version, board=EXCLUDED.board,
+		  interface=EXCLUDED.interface, source=EXCLUDED.source, last_seen=now()`,
+		d.MAC, d.Address, d.Identity, d.Platform, d.Version, d.Board, d.Interface, d.Source)
+	return err
+}

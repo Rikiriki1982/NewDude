@@ -1,0 +1,35 @@
+services:
+  db:
+    image: timescale/timescaledb:latest-pg16
+    environment:
+      POSTGRES_USER: dude
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-dude}
+      POSTGRES_DB: dude
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dude"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  poller:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://dude:${DB_PASSWORD:-dude}@db:5432/dude?sslmode=disable
+      POLLER_WORKERS: 64
+      PING_PRIVILEGED: "true"
+      POLLER_STATUS_ADDR: ":9101"
+      MNDP_ADDR: ":5678"
+    # Rete dell'host: serve per ricevere gli annunci MNDP in broadcast
+    # e per raggiungere i dispositivi sulla LAN.
+    network_mode: host
+    cap_add:
+      - NET_RAW   # ping ICMP
+    restart: unless-stopped
+
+volumes:
+  dbdata:
