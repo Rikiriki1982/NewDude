@@ -56,6 +56,9 @@ func New(st *store.Store, log *slog.Logger, secureCookies bool, static fs.FS) *S
 	s.mux.Handle("GET /api/devices", s.auth(false, s.listDevices))
 	s.mux.Handle("POST /api/devices", s.auth(true, s.createDevice))
 	s.mux.Handle("POST /api/devices/import", s.auth(true, s.importDevices))
+	s.mux.Handle("POST /api/import/dude", s.auth(true, s.uploadDude))
+	s.mux.Handle("POST /api/import/dude/{token}", s.auth(true, s.applyDude))
+	s.mux.Handle("DELETE /api/import/dude/{token}", s.auth(true, s.cancelDude))
 	s.mux.Handle("GET /api/devices/{id}", s.auth(false, s.getDevice))
 	s.mux.Handle("PUT /api/devices/{id}", s.auth(true, s.updateDevice))
 	s.mux.Handle("DELETE /api/devices/{id}", s.auth(true, s.deleteDevice))
@@ -213,9 +216,12 @@ func (s *Server) auth(admin bool, h http.HandlerFunc) http.Handler {
 			fail(w, http.StatusForbidden, "serve il ruolo amministratore")
 			return
 		}
-		// Le richieste che modificano dati devono essere JSON: un modulo
-		// inviato da un altro sito non può impostare questo tipo senza CORS.
-		if r.Method != http.MethodGet && r.ContentLength > 0 && !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		// Le richieste che modificano dati devono essere JSON (o un file
+		// binario, per i caricamenti): un modulo inviato da un altro sito
+		// non può impostare questi tipi senza CORS.
+		ct := r.Header.Get("Content-Type")
+		if r.Method != http.MethodGet && r.ContentLength != 0 &&
+			!strings.HasPrefix(ct, "application/json") && !strings.HasPrefix(ct, "application/octet-stream") {
 			fail(w, http.StatusUnsupportedMediaType, "serve Content-Type application/json")
 			return
 		}

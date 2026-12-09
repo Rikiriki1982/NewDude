@@ -115,4 +115,17 @@ label.check input { width: 16px; height: 16px; accent-color: var(--accent); }
 .muted-badge { background: var(--panel-2); color: var(--muted); border: 1px solid var(--line); font-size: 12px; padding: 3px 8px; }
 textarea { resize: vertical; width: 100%; box-sizing: border-box; }
 .import { margin-bottom: 16px; }
+ul.facts { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+
+/* Nodi della mappa che non sono dispositivi */
+.map-submap { flex-direction: column; align-items: flex-start; gap: 2px; border-style: double; border-width: 3px; cursor: pointer; min-width: 150px; }
+.map-submap .map-node-name::before { content: "▦ "; color: var(--accent); }
+.map-submap .counts { font-size: 11px; color: var(--muted); }
+.map-cloud { border-radius: 999px; padding: 10px 20px; background: #1a2433; border-color: #35506e; min-width: 0; }
+.map-cloud .map-node-name::before { content: "☁ "; color: var(--accent); }
+.map-label { background: transparent; border: 1px dashed transparent; padding: 4px 6px; min-width: 0; color: var(--muted); font-size: 13px; white-space: pre-line; }
+.map-label:hover, .map-label.selected { border-color: var(--line); }
+.map-label.dot-only { padding: 0; width: 10px; height: 10px; border-radius: 50%; background: var(--line); }
+.react-flow__edge.link.wireless path { stroke-dasharray: 2 4; }
+.react-flow__edge.link.down.wireless path { stroke-dasharray: 2 4; }
 .import h2 { margin: 0 0 6px; font-size: 16px; }

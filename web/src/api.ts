@@ -34,8 +34,23 @@ export interface Probe {
   checked_at: string | null; changed_at: string | null
 }
 
-export interface MapNode { id: number; device_id: number; name: string; address: string; status: Status; x: number; y: number }
-export interface MapLink { id: number; node_a: number; node_b: number; probe_id: number | null; iface: string | null; rx_bps: number | null; tx_bps: number | null }
+export type NodeKind = 'device' | 'submap' | 'cloud' | 'label'
+export interface MapNode {
+  id: number; kind: NodeKind; device_id: number | null; target_map_id: number | null
+  name: string; label: string | null; address: string; status: Status
+  up: number; down: number; total: number; x: number; y: number
+}
+export interface MapLink {
+  id: number; node_a: number; node_b: number; kind: string | null
+  probe_id: number | null; iface: string | null; rx_bps: number | null; tx_bps: number | null
+}
+
+export interface DudeDevRow { name: string; address: string; kind: string; result: string; existing?: string; map?: string }
+export interface DudeMapRow { name: string; imported: boolean; devices: number; submaps: number; clouds: number; labels: number; links: number }
+export interface DudePlan {
+  token: string; devices: DudeDevRow[]; maps: DudeMapRow[]
+  counts: Record<string, number>; skipped: Record<string, number>
+}
 export interface NetMap { id: number; name: string; nodes: MapNode[]; links: MapLink[] }
 
 export interface NetEvent {
@@ -120,10 +135,30 @@ export const api = {
   createMap: (name: string) => call<{ id: number }>('POST', '/maps', { name }),
   deleteMap: (id: number) => call<void>('DELETE', `/maps/${id}`),
   addNode: (map: number, device_id: number, x: number, y: number) => call<{ id: number }>('POST', `/maps/${map}/nodes`, { device_id, x, y }),
-  moveNode: (map: number, node: number, x: number, y: number) => call<void>('PUT', `/maps/${map}/nodes/${node}`, { x, y }),
+  addElement: (map: number, n: { kind: NodeKind; target_map_id?: number; label?: string; x: number; y: number }) =>
+    call<{ id: number }>('POST', `/maps/${map}/nodes`, n),
+  moveNode: (map: number, node: number, x: number, y: number, label?: string) =>
+    call<void>('PUT', `/maps/${map}/nodes/${node}`, { x, y, ...(label !== undefined ? { label } : {}) }),
   deleteNode: (map: number, node: number) => call<void>('DELETE', `/maps/${map}/nodes/${node}`),
   addLink: (map: number, l: { node_a: number; node_b: number; probe_id?: number; iface?: string }) => call<{ id: number }>('POST', `/maps/${map}/links`, l),
   deleteLink: (map: number, link: number) => call<void>('DELETE', `/maps/${map}/links/${link}`),
+
+  // Importazione da The Dude: il file viaggia così com'è, senza JSON.
+  uploadDude: async (file: File): Promise<DudePlan> => {
+    const res = await fetch('/api/import/dude', {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/octet-stream' }, body: file,
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      if (res.status === 401) window.dispatchEvent(new Event('nd:logout'))
+      throw new ApiError(res.status, data.error ?? `Errore ${res.status}`)
+    }
+    return data as DudePlan
+  },
+  applyDude: (token: string, o: { api_user: string; api_pass: string; api_scheme: string; snmp_community: string }) =>
+    call<{ counts: Record<string, number> }>('POST', `/import/dude/${token}`, o),
+  cancelDude: (token: string) => call<void>('DELETE', `/import/dude/${token}`),
 }
 
 export const kindLabel: Record<string, string> = { mikrotik: 'MikroTik', generic: 'Generico', uisp: 'Ubiquiti (UISP)' }

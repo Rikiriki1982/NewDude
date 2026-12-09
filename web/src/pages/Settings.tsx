@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { ago, api, type Channel, type Integration, type NotifySettings, type UserRow } from '../api'
 import { useIsAdmin, useUser } from '../App'
+import ImportDude from './ImportDude'
 
 export default function Settings() {
   const isAdmin = useIsAdmin()
@@ -9,6 +10,7 @@ export default function Settings() {
       <div className="page-head"><h1>Impostazioni</h1></div>
       {isAdmin && <Notifications />}
       {isAdmin && <Integrations />}
+      {isAdmin && <ImportDude />}
       {isAdmin && <Users />}
       <OwnPassword />
     </div>

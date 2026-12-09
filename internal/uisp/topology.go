@@ -106,7 +106,7 @@ func buildMaps(ctx context.Context, tx pgx.Tx, integ int64, devs []Device, ids m
 
 		// Nodi già presenti: le loro posizioni non si toccano.
 		have := map[int64]node{}
-		rows, qerr := tx.Query(ctx, `SELECT device_id,id,x,y FROM map_nodes WHERE map_id=$1`, mapID)
+		rows, qerr := tx.Query(ctx, `SELECT device_id,id,x,y FROM map_nodes WHERE map_id=$1 AND device_id IS NOT NULL`, mapID)
 		if qerr != nil {
 			return maps, links, qerr
 		}
