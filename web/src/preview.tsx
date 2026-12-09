@@ -1,0 +1,130 @@
+import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { api, statusLabel, type DevicePreview, type MapRef, type Metrics, type Status } from './api'
+
+// Anteprima di un dispositivo e menu del tasto destro, usati da mappe e percorso.
+
+export function fmtUptime(s?: number) {
+  if (s == null) return null
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60)
+  return d > 0 ? `${d}g ${h}h` : h > 0 ? `${h}h ${m}m` : `${m}m`
+}
+
+// Numero da mostrare sul nodo: client wireless, altrimenti sessioni PPP.
+export function clientCount(m?: Metrics): { n: number; what: string } | null {
+  if (!m) return null
+  if (m['wireless.clients'] != null) return { n: m['wireless.clients'], what: 'client wireless' }
+  if (m['ppp.active'] != null) return { n: m['ppp.active'], what: 'sessioni PPP' }
+  return null
+}
+
+function Bar({ label, v }: { label: string; v?: number }) {
+  if (v == null) return null
+  const cls = v >= 90 ? 'down' : v >= 70 ? 'warn' : 'up'
+  return (
+    <div className="pv-bar">
+      <span>{label}</span>
+      <div className="pv-track"><div className={`pv-fill ${cls}`} style={{ width: `${Math.min(100, v)}%` }} /></div>
+      <b>{Math.round(v)}%</b>
+    </div>
+  )
+}
+
+export interface PreviewData {
+  name: string; address?: string; status: Status; info?: string; metrics?: Metrics; maps?: MapRef[]
+}
+
+export function PreviewCard({ d, x, y, extra }: { d: PreviewData; x: number; y: number; extra?: React.ReactNode }) {
+  const m = d.metrics ?? {}
+  const has = Object.keys(m).length > 0
+  // Resta dentro la finestra.
+  const left = Math.min(x + 16, window.innerWidth - 300)
+  const top = Math.min(y + 16, window.innerHeight - 260)
+  return (
+    <div className="preview card" style={{ left, top }}>
+      <div className="row" style={{ gap: 8 }}>
+        <span className={`dot ${d.status}`} />
+        <b>{d.name}</b>
+        <span className="muted small">{statusLabel[d.status]}</span>
+      </div>
+      {d.address && <div className="mono muted small">{d.address}{d.info ? ` · ${d.info}` : ''}</div>}
+      {has ? <>
+        <Bar label="CPU" v={m['cpu.load_pct']} />
+        <Bar label="RAM" v={m['mem.used_pct']} />
+        <div className="pv-facts">
+          {m['wireless.clients'] != null && <span><b>{m['wireless.clients']}</b> client wireless</span>}
+          {m['ppp.active'] != null && <span><b>{m['ppp.active']}</b> PPP attivi</span>}
+          {m['dhcp.leases'] != null && <span><b>{m['dhcp.leases']}</b> lease DHCP</span>}
+          {m['uptime_s'] != null && <span>acceso da <b>{fmtUptime(m['uptime_s'])}</b></span>}
+          {m['wireless.signal_dbm'] != null && <span>segnale <b>{m['wireless.signal_dbm']} dBm</b></span>}
+          {m['temperature_c'] != null && <span><b>{Math.round(m['temperature_c'])} °C</b></span>}
+        </div>
+      </> : d.address && <p className="muted small">CPU, RAM e client non disponibili: serve la sonda API RouterOS o UISP, con il dispositivo raggiungibile.</p>}
+      {d.maps && d.maps.length > 1 && <div className="muted small">Compare in {d.maps.length} mappe: {d.maps.map(x => x.name).join(', ')}</div>}
+      {extra}
+    </div>
+  )
+}
+
+// Anteprima caricata dal server (per il percorso, dove i nodi non hanno le metriche).
+export function RemotePreview({ deviceId, x, y }: { deviceId: number; x: number; y: number }) {
+  const [d, setD] = useState<DevicePreview | null>(null)
+  useEffect(() => {
+    let alive = true
+    api.devicePreview(deviceId).then(p => alive && setD(p)).catch(() => {})
+    return () => { alive = false }
+  }, [deviceId])
+  if (!d) return null
+  return <PreviewCard d={d} x={x} y={y} />
+}
+
+export type MenuItem = { label: string; to?: string; href?: string; onClick?: () => void; danger?: boolean } | 'sep' | { title: string }
+
+export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; items: MenuItem[]; onClose: () => void }) {
+  useEffect(() => {
+    const close = (e: Event) => {
+      if (e instanceof KeyboardEvent && e.key !== 'Escape') return
+      onClose()
+    }
+    window.addEventListener('keydown', close)
+    window.addEventListener('click', close)
+    window.addEventListener('wheel', close)
+    return () => {
+      window.removeEventListener('keydown', close)
+      window.removeEventListener('click', close)
+      window.removeEventListener('wheel', close)
+    }
+  }, [onClose])
+  const left = Math.min(x, window.innerWidth - 240)
+  const top = Math.min(y, window.innerHeight - items.length * 32 - 16)
+  return (
+    <div className="ctx-menu" style={{ left, top }} role="menu" onContextMenu={e => e.preventDefault()}>
+      {items.map((it, i) => {
+        if (it === 'sep') return <hr key={i} />
+        if ('title' in it) return <div key={i} className="ctx-title">{it.title}</div>
+        if (it.to) return <Link key={i} role="menuitem" to={it.to} onClick={onClose}>{it.label}</Link>
+        if (it.href) return <a key={i} role="menuitem" href={it.href} target="_blank" rel="noreferrer" onClick={onClose}>{it.label} ↗</a>
+        return <button key={i} role="menuitem" className={it.danger ? 'danger-item' : ''} onClick={() => { it.onClick?.(); onClose() }}>{it.label}</button>
+      })}
+    </div>
+  )
+}
+
+// Voci per un dispositivo: scheda, interfaccia web, IP, percorso, altre mappe.
+export function deviceMenu(o: {
+  deviceId: number; name: string; address?: string; kind?: string; maps?: MapRef[]; currentMap?: number
+}): MenuItem[] {
+  const items: MenuItem[] = [{ title: o.name }, { label: 'Apri la scheda del dispositivo', to: `/dispositivi/${o.deviceId}` }]
+  if (o.address) {
+    const web = o.kind === 'uisp' ? `https://${o.address}` : `http://${o.address}`
+    items.push({ label: o.kind === 'mikrotik' ? 'Entra con WebFig' : 'Entra nell\'interfaccia web', href: web })
+    items.push({ label: `Copia l'IP (${o.address})`, onClick: () => { navigator.clipboard?.writeText(o.address!) } })
+  }
+  items.push({ label: 'Percorso da qui', to: `/percorso?da=d${o.deviceId}` })
+  const others = (o.maps ?? []).filter(m => m.id !== o.currentMap)
+  if (others.length > 0) {
+    items.push('sep', { title: 'Si trova anche in' })
+    others.slice(0, 8).forEach(m => items.push({ label: m.name, to: `/mappa/${m.id}` }))
+  }
+  return items
+}

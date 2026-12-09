@@ -4,6 +4,7 @@ import { api, type User } from './api'
 import { LiveProvider, useLive } from './live'
 import Login from './pages/Login'
 import MapPage from './pages/MapPage'
+import PathPage from './pages/PathPage'
 import Devices from './pages/Devices'
 import DeviceDetail from './pages/DeviceDetail'
 import Events from './pages/Events'
@@ -37,6 +38,7 @@ export default function App() {
               <Route path="/" element={<Navigate to="/mappa" replace />} />
               <Route path="/mappa" element={<MapPage />} />
               <Route path="/mappa/:id" element={<MapPage />} />
+              <Route path="/percorso" element={<PathPage />} />
               <Route path="/dispositivi" element={<Devices />} />
               <Route path="/dispositivi/:id" element={<DeviceDetail />} />
               <Route path="/eventi" element={<Events />} />
@@ -59,6 +61,7 @@ function Sidebar({ onLogout }: { onLogout: () => void }) {
     <nav className="sidebar">
       <div className="brand">NewDude</div>
       <NavLink to="/mappa">Mappa</NavLink>
+      <NavLink to="/percorso">Percorso</NavLink>
       <NavLink to="/dispositivi">
         Dispositivi {down > 0 && <span className="badge down">{down} giù</span>}
       </NavLink>

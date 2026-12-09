@@ -42,6 +42,7 @@ type Device struct {
 		Signal       *float64 `json:"signal"`
 		Temperature  *float64 `json:"temperature"`
 		WirelessMode string   `json:"wirelessMode"`
+		Stations     *float64 `json:"stationsCount"` // client agganciati (solo AP)
 	} `json:"overview"`
 	Attributes struct {
 		SSID     string `json:"ssid"`

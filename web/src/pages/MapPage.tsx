@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   Background, ConnectionMode, Controls, Handle, MiniMap, Position, ReactFlow, ReactFlowProvider,
   useEdgesState, useNodesState, useReactFlow,
   type Connection, type Edge, type Node, type NodeProps,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
-import { api, formatBps, statusLabel, type Device, type MapLink, type NetMap, type NodeKind, type Status } from '../api'
+import { api, formatBps, type Device, type MapLink, type MapNode, type NetMap, type NodeKind, type Status } from '../api'
+import { clientCount, ContextMenu, deviceMenu, PreviewCard, type MenuItem } from '../preview'
 import { useLive } from '../live'
 import { useIsAdmin } from '../App'
 
 type DeviceNodeData = {
   kind: NodeKind; name: string; address: string; status: Status
   deviceId: number | null; targetMapId: number | null; up: number; down: number; total: number
+  src: MapNode
 }
 type DeviceNode = Node<DeviceNodeData, NodeKind>
 
@@ -27,21 +29,28 @@ function Handles() {
 
 function DeviceNodeView({ data, selected }: NodeProps<DeviceNode>) {
   return (
-    <div className={`map-node ${data.status} ${selected ? 'selected' : ''}`} title={statusLabel[data.status]}>
+    <div className={`map-node ${data.status} ${selected ? 'selected' : ''}`}>
       <Handles />
       <span className={`dot ${data.status}`} />
       <div>
         <div className="map-node-name">{data.name}</div>
         <div className="map-node-addr">{data.address}</div>
       </div>
+      <ClientBadge node={data.src} />
     </div>
   )
+}
+
+function ClientBadge({ node }: { node: MapNode }) {
+  const c = clientCount(node.metrics)
+  if (!c) return null
+  return <span className="client-badge" title={` `}>{c.n}</span>
 }
 
 // Rimando a un'altra mappa: mostra lo stato dei suoi dispositivi, doppio clic per aprirla.
 function SubmapNodeView({ data, selected }: NodeProps<DeviceNode>) {
   return (
-    <div className={`map-node map-submap ${data.status} ${selected ? 'selected' : ''}`} title="Doppio clic per aprire la mappa">
+    <div className={`map-node map-submap ${data.status} ${selected ? 'selected' : ''}`}>
       <Handles />
       <div className="map-node-name">{data.name}</div>
       <div className="counts">
@@ -97,6 +106,9 @@ function MapEditor() {
   const [nodes, setNodes, onNodesChange] = useNodesState<DeviceNode>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const [selectedLink, setSelectedLink] = useState<MapLink | null>(null)
+  const [hover, setHover] = useState<{ node: MapNode; x: number; y: number } | null>(null)
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null)
+  const closeMenu = useCallback(() => setMenu(null), [])
   const [error, setError] = useState('')
 
   const mapId = id ? Number(id) : null
@@ -134,7 +146,7 @@ function MapEditor() {
           selected: o?.selected,
           data: {
             kind: n.kind, name: n.name, address: n.address, status: n.status, deviceId: n.device_id,
-            targetMapId: n.target_map_id, up: n.up, down: n.down, total: n.total,
+            targetMapId: n.target_map_id, up: n.up, down: n.down, total: n.total, src: n,
           },
         }
       })
@@ -237,6 +249,41 @@ function MapEditor() {
     }
   }
 
+  const openMenu = (e: React.MouseEvent, n: DeviceNode) => {
+    e.preventDefault()
+    setHover(null)
+    const src = n.data.src
+    let items: MenuItem[] = []
+    if (src.kind === 'device' && src.device_id != null) {
+      items = deviceMenu({ deviceId: src.device_id, name: src.name, address: src.address, kind: src.device_kind, maps: src.maps, currentMap: mapId ?? undefined })
+    } else if (src.kind === 'submap' && src.target_map_id != null) {
+      items = [{ title: src.name }, { label: 'Apri la mappa', to: `/mappa/${src.target_map_id}` },
+        { label: 'Percorso da qui', to: `/percorso?da=m${src.target_map_id}` }]
+    } else if (isAdmin && (src.kind === 'cloud' || src.kind === 'label')) {
+      items = [{ label: 'Modifica il testo', onClick: () => onNodeDoubleClick(n) }]
+    }
+    if (isAdmin && mapId) {
+      if (items.length > 0) items.push('sep')
+      items.push({ label: 'Togli dalla mappa', danger: true, onClick: () => { if (window.confirm(`Togliere ${src.name || 'questo elemento'} dalla mappa?`)) onNodesDelete([n]) } })
+    }
+    if (items.length > 0) setMenu({ x: e.clientX, y: e.clientY, items })
+  }
+
+  const hoverCard = () => {
+    if (!hover) return null
+    const n = hover.node
+    if (n.kind === 'device') {
+      return <PreviewCard d={{ name: n.name, address: n.address, status: n.status, info: n.info, metrics: n.metrics, maps: n.maps }}
+        x={hover.x} y={hover.y} extra={<div className="muted small">Tasto destro per entrare nel dispositivo</div>} />
+    }
+    if (n.kind === 'submap') {
+      return <PreviewCard d={{ name: n.name, status: n.status }} x={hover.x} y={hover.y}
+        extra={<div className="small">{n.total} dispositivi: {n.up} su{n.down > 0 ? `, ${n.down} giù` : ''}{n.total - n.up - n.down > 0 ? `, ${n.total - n.up - n.down} senza stato` : ''}
+          <div className="muted">Doppio clic per entrare nella mappa</div></div>} />
+    }
+    return null
+  }
+
   const createMap = () => {
     const name = window.prompt('Nome della nuova mappa', 'Rete principale')
     if (name) api.createMap(name).then(r => { setMaps(null); navigate(`/mappa/${r.id}`) }).catch(e => setError(e.message))
@@ -276,6 +323,17 @@ function MapEditor() {
         {isAdmin && <span className="muted small">Trascina per spostare, collega i punti per creare un collegamento, Canc per rimuovere. Doppio clic su una sottomappa per aprirla.</span>}
         {error && <span className="error small" role="alert" onClick={() => setError('')}>{error}</span>}
       </div>
+      {map && (
+        <nav className="crumbs" aria-label="Livelli">
+          {map.trail.map(t => <span key={t.id}><Link to={`/mappa/${t.id}`}>{t.name}</Link> ›</span>)}
+          <b>{map.name}</b>
+          {map.parents.length > 1 && <span className="muted small">
+            · sta anche sotto {map.parents.filter(p => !map.trail.some(t => t.id === p.id)).map((p, i) => <span key={p.id}>{i > 0 && ', '}<Link to={`/mappa/${p.id}`}>{p.name}</Link></span>)}
+          </span>}
+          <span className="grow" />
+          <Link className="small" to={`/percorso?da=m${map.id}`}>Vista percorso da questa mappa</Link>
+        </nav>
+      )}
       <div className="map-canvas">
         <ReactFlow
           nodes={nodes} edges={edges} nodeTypes={nodeTypes}
@@ -283,8 +341,13 @@ function MapEditor() {
           onConnect={onConnect} onNodeDragStop={onNodeDragStop}
           onNodesDelete={onNodesDelete} onEdgesDelete={onEdgesDelete}
           onNodeDoubleClick={(_, n) => onNodeDoubleClick(n)}
+          onNodeContextMenu={openMenu}
+          onNodeMouseEnter={(e, n) => !menu && setHover({ node: n.data.src, x: e.clientX, y: e.clientY })}
+          onNodeMouseLeave={() => setHover(null)}
+          onNodeDragStart={() => setHover(null)}
+          onMoveStart={() => setHover(null)}
           onEdgeClick={(_, e) => setSelectedLink((e.data as { link: MapLink }).link)}
-          onPaneClick={() => setSelectedLink(null)}
+          onPaneClick={() => { setSelectedLink(null); setMenu(null) }}
           nodesDraggable={isAdmin} nodesConnectable={isAdmin}
           deleteKeyCode={isAdmin ? ['Delete', 'Backspace'] : null}
           connectionMode={ConnectionMode.Loose}
@@ -294,6 +357,8 @@ function MapEditor() {
           <Controls />
           <MiniMap pannable zoomable bgColor="#161c24" maskColor="rgba(15,20,25,0.6)" nodeColor={n => `var(--${(n.data as DeviceNodeData).status})`} />
         </ReactFlow>
+        {hoverCard()}
+        {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={closeMenu} />}
         {selectedLink && map && isAdmin && (
           <LinkPanel map={map} link={selectedLink} onClose={() => setSelectedLink(null)} onSaved={() => { setSelectedLink(null); load() }} />
         )}

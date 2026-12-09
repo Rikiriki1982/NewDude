@@ -16,6 +16,7 @@ type mapNode struct {
 	Name        string  `json:"name"` // dispositivo, mappa di destinazione o testo
 	Label       *string `json:"label"`
 	Address     string  `json:"address"`
+	DevKind     string  `json:"device_kind"` // mikrotik, uisp, generic
 	Status      string  `json:"status"`
 	// Per le sottomappe: dispositivi della mappa di destinazione per stato.
 	Up    int     `json:"up"`
@@ -23,6 +24,10 @@ type mapNode struct {
 	Total int     `json:"total"`
 	X     float64 `json:"x"`
 	Y     float64 `json:"y"`
+	// Anteprima dei dispositivi: modello, CPU, RAM, client e mappe in cui compaiono.
+	Info    string             `json:"info,omitempty"`
+	Metrics map[string]float64 `json:"metrics,omitempty"`
+	Maps    []mapRef           `json:"maps,omitempty"`
 }
 
 type mapLink struct {
@@ -107,7 +112,7 @@ func (s *Server) getMap(w http.ResponseWriter, r *http.Request) {
 		               count(*) FILTER (WHERE st.status='down') AS down, count(*) AS total
 		        FROM map_nodes n2 JOIN st ON st.id=n2.device_id GROUP BY n2.map_id)
 		SELECT n.id, n.kind, n.device_id, n.target_map_id, COALESCE(d.name, n.label, tm.name, ''), n.label,
-		       COALESCE(d.address, ''),
+		       COALESCE(d.address, ''), COALESCE(d.kind, ''),
 		       CASE n.kind WHEN 'device' THEN COALESCE(st.status, 'unknown')
 		                   WHEN 'submap' THEN CASE WHEN sub.down > 0 THEN 'down'
 		                                           WHEN sub.total > 0 AND sub.up = sub.total THEN 'up'
@@ -125,7 +130,7 @@ func (s *Server) getMap(w http.ResponseWriter, r *http.Request) {
 	nodes := []mapNode{}
 	for rows.Next() {
 		var n mapNode
-		if err := rows.Scan(&n.ID, &n.Kind, &n.DeviceID, &n.TargetMapID, &n.Name, &n.Label, &n.Address, &n.Status,
+		if err := rows.Scan(&n.ID, &n.Kind, &n.DeviceID, &n.TargetMapID, &n.Name, &n.Label, &n.Address, &n.DevKind, &n.Status,
 			&n.Up, &n.Down, &n.Total, &n.X, &n.Y); err != nil {
 			rows.Close()
 			s.internal(w, err)
@@ -139,7 +144,44 @@ func (s *Server) getMap(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, err)
 		return
 	}
-	reply(w, map[string]any{"id": id, "name": name, "nodes": nodes, "links": links})
+	var devIDs []int64
+	for _, n := range nodes {
+		if n.DeviceID != nil {
+			devIDs = append(devIDs, *n.DeviceID)
+		}
+	}
+	metrics, err := s.deviceMetrics(r.Context(), devIDs)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	info, err := s.deviceInfo(r.Context(), devIDs)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	dmaps, err := s.deviceMaps(r.Context(), devIDs)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	for i := range nodes {
+		if d := nodes[i].DeviceID; d != nil {
+			nodes[i].Metrics, nodes[i].Info, nodes[i].Maps = metrics[*d], info[*d], dmaps[*d]
+		}
+	}
+	parents, trail, err := s.mapTrail(r.Context(), id)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	if parents == nil {
+		parents = []mapRef{}
+	}
+	if trail == nil {
+		trail = []mapRef{}
+	}
+	reply(w, map[string]any{"id": id, "name": name, "nodes": nodes, "links": links, "parents": parents, "trail": trail})
 }
 
 func (s *Server) links(ctx context.Context, mapID int64) ([]mapLink, error) {

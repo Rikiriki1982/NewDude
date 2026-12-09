@@ -73,6 +73,8 @@ func New(st *store.Store, log *slog.Logger, secureCookies bool, static fs.FS) *S
 	s.mux.Handle("GET /api/discovered", s.auth(false, s.listDiscovered))
 	s.mux.Handle("POST /api/discovered/{mac}/adopt", s.auth(true, s.adoptDiscovered))
 
+	s.mux.Handle("GET /api/devices/{id}/preview", s.auth(false, s.previewDevice))
+	s.mux.Handle("GET /api/topology", s.auth(false, s.topology))
 	s.mux.Handle("GET /api/maps", s.auth(false, s.listMaps))
 	s.mux.Handle("POST /api/maps", s.auth(true, s.createMap))
 	s.mux.Handle("GET /api/maps/{id}", s.auth(false, s.getMap))

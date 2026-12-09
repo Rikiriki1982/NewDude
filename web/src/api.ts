@@ -37,8 +37,9 @@ export interface Probe {
 export type NodeKind = 'device' | 'submap' | 'cloud' | 'label'
 export interface MapNode {
   id: number; kind: NodeKind; device_id: number | null; target_map_id: number | null
-  name: string; label: string | null; address: string; status: Status
+  name: string; label: string | null; address: string; device_kind: string; status: Status
   up: number; down: number; total: number; x: number; y: number
+  info?: string; metrics?: Metrics; maps?: MapRef[]
 }
 export interface MapLink {
   id: number; node_a: number; node_b: number; kind: string | null
@@ -51,7 +52,20 @@ export interface DudePlan {
   token: string; devices: DudeDevRow[]; maps: DudeMapRow[]
   counts: Record<string, number>; skipped: Record<string, number>
 }
-export interface NetMap { id: number; name: string; nodes: MapNode[]; links: MapLink[] }
+export interface NetMap { id: number; name: string; nodes: MapNode[]; links: MapLink[]; parents: MapRef[]; trail: MapRef[] }
+
+export interface MapRef { id: number; name: string }
+export type Metrics = Partial<Record<'cpu.load_pct' | 'mem.used_pct' | 'uptime_s' | 'temperature_c' | 'wireless.signal_dbm'
+  | 'wireless.clients' | 'ppp.active' | 'dhcp.leases', number>>
+export interface DevicePreview {
+  id: number; name: string; address: string; kind: string; status: Status
+  info: string; metrics: Metrics; maps: MapRef[]
+}
+export interface TopoNode {
+  id: string; kind: 'device' | 'site' | 'cloud' | 'junction'; device_id?: number; map_id?: number
+  name: string; address?: string; device_kind?: string; status: Status; clients?: number | null
+}
+export interface Topology { nodes: TopoNode[]; edges: { a: string; b: string; kind: string | null; hub?: boolean }[] }
 
 export interface NetEvent {
   id: number; device_id: number; device_name: string; probe_kind: string
@@ -93,6 +107,8 @@ export const api = {
 
   devices: () => call<Device[]>('GET', '/devices'),
   device: (id: number) => call<{ device: Device; probes: Probe[] }>('GET', `/devices/${id}`),
+  devicePreview: (id: number) => call<DevicePreview>('GET', `/devices/${id}/preview`),
+  topology: () => call<Topology>('GET', '/topology'),
   createDevice: (d: Record<string, unknown>) => call<{ id: number }>('POST', '/devices', d),
   importDevices: (d: Record<string, unknown>) => call<ImportReply>('POST', '/devices/import', d),
   updateDevice: (id: number, d: Record<string, unknown>) => call<void>('PUT', `/devices/${id}`, d),

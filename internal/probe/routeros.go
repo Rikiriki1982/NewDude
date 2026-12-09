@@ -81,6 +81,8 @@ func (r *RouterOS) Probe(ctx context.Context, p store.ProbeSpec) Result {
 		samples = append(samples, Sample{"uptime_s", up.Seconds()})
 	}
 
+	samples = append(samples, r.clients(ctx, p)...)
+
 	var ifaces []map[string]string
 	if err := r.get(ctx, p, "/interface", &ifaces); err != nil {
 		return Result{Status: StatusUp, Message: "interfacce non lette: " + err.Error(), Samples: samples}
@@ -107,6 +109,44 @@ func (r *RouterOS) Probe(ctx context.Context, p store.ProbeSpec) Result {
 		msg = b + " " + msg
 	}
 	return Result{Status: StatusUp, Message: msg, Samples: samples}
+}
+
+// clients conta chi è collegato al dispositivo: client wireless (vecchio
+// pacchetto wireless e nuovo wifi/wifiwave2), sessioni PPP attive (es.
+// PPPoE) e lease DHCP assegnati. Le voci che il router non ha (pacchetto non
+// installato, servizio non configurato) vengono saltate.
+func (r *RouterOS) clients(ctx context.Context, p store.ProbeSpec) []Sample {
+	var out []Sample
+	count := func(path string, keep func(map[string]string) bool) (int, bool) {
+		var rows []map[string]string
+		if err := r.get(ctx, p, path, &rows); err != nil {
+			return 0, false
+		}
+		n := 0
+		for _, row := range rows {
+			if keep == nil || keep(row) {
+				n++
+			}
+		}
+		return n, true
+	}
+	wl, anyWL := 0, false
+	for _, path := range []string{"/interface/wireless/registration-table", "/interface/wifi/registration-table", "/interface/wifiwave2/registration-table"} {
+		if n, ok := count(path+"?.proplist=interface", nil); ok {
+			wl += n
+			anyWL = true
+		}
+	}
+	if anyWL {
+		out = append(out, Sample{"wireless.clients", float64(wl)})
+	}
+	if n, ok := count("/ppp/active?.proplist=name", nil); ok {
+		out = append(out, Sample{"ppp.active", float64(n)})
+	}
+	if n, ok := count("/ip/dhcp-server/lease?.proplist=status", func(m map[string]string) bool { return m["status"] == "bound" }); ok {
+		out = append(out, Sample{"dhcp.leases", float64(n)})
+	}
+	return out
 }
 
 func num(s string) (float64, bool) {

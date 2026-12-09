@@ -40,6 +40,9 @@ func (u *UISP) Probe(ctx context.Context, p store.ProbeSpec) Result {
 	add("uptime_s", d.Overview.Uptime)
 	add("wireless.signal_dbm", d.Overview.Signal)
 	add("temperature_c", d.Overview.Temperature)
+	if d.IsAP() {
+		add("wireless.clients", d.Overview.Stations)
+	}
 	if d.Overview.Status != "active" {
 		return Result{Status: StatusDown, Message: "stato UISP: " + d.Overview.Status, Samples: samples}
 	}
