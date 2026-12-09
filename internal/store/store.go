@@ -42,7 +42,23 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 func (s *Store) Close() { s.Pool.Close() }
 
 // Migrate applica in ordine le migrazioni non ancora eseguite.
+// Server e poller partono insieme: un lock del database fa sì che solo
+// uno dei due applichi le migrazioni, mentre l'altro aspetta.
 func (s *Store) Migrate(ctx context.Context) error {
+	conn, err := s.Pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	const lockID = 7428310 // arbitrario, uguale per tutti i processi di NewDude
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, lockID); err != nil {
+		return err
+	}
+	defer conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, lockID)
+	return s.migrate(ctx)
+}
+
+func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.Pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`); err != nil {
 		return err
 	}
