@@ -98,15 +98,24 @@ type ProbeSpec struct {
 	APIPort       int
 	SNMPCommunity string
 	CredErr       string // credenziali non decifrabili
+
+	// Dispositivi importati da UISP.
+	ExternalID   string
+	UISPURL      string
+	UISPToken    string
+	UISPInsecure bool
 }
 
 func (s *Store) LoadProbes(ctx context.Context) ([]ProbeSpec, error) {
 	rows, err := s.Pool.Query(ctx, `
 		SELECT p.id, d.id, d.name, d.address, p.kind, COALESCE(p.port,0), p.interval_s, p.timeout_ms,
 		       COALESCE(d.api_user,''), COALESCE(d.api_pass,''), d.api_scheme, COALESCE(d.api_port,0),
-		       COALESCE(d.snmp_community,'')
+		       COALESCE(d.snmp_community,''),
+		       COALESCE(d.external_id,''), COALESCE(i.config->>'url',''), COALESCE(i.config->>'token',''),
+		       COALESCE(i.config->>'insecure_tls','') = 'true'
 		FROM probes p JOIN devices d ON d.id = p.device_id
-		WHERE p.enabled`)
+		LEFT JOIN integrations i ON i.id = d.integration_id
+		WHERE p.enabled AND (i.id IS NULL OR i.enabled)`)
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +125,8 @@ func (s *Store) LoadProbes(ctx context.Context) ([]ProbeSpec, error) {
 		var p ProbeSpec
 		var iv, to int
 		if err := rows.Scan(&p.ID, &p.DeviceID, &p.DeviceName, &p.Address, &p.Kind, &p.Port, &iv, &to,
-			&p.APIUser, &p.APIPass, &p.APIScheme, &p.APIPort, &p.SNMPCommunity); err != nil {
+			&p.APIUser, &p.APIPass, &p.APIScheme, &p.APIPort, &p.SNMPCommunity,
+			&p.ExternalID, &p.UISPURL, &p.UISPToken, &p.UISPInsecure); err != nil {
 			return nil, err
 		}
 		// Una credenziale illeggibile non blocca le altre sonde:
@@ -125,6 +135,9 @@ func (s *Store) LoadProbes(ctx context.Context) ([]ProbeSpec, error) {
 			p.CredErr = err.Error()
 		}
 		if p.SNMPCommunity, err = s.Secrets.Open(p.SNMPCommunity); err != nil {
+			p.CredErr = err.Error()
+		}
+		if p.UISPToken, err = s.Secrets.Open(p.UISPToken); err != nil {
 			p.CredErr = err.Error()
 		}
 		p.Interval = time.Duration(iv) * time.Second

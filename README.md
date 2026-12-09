@@ -23,13 +23,18 @@ Monitoraggio e mappa di reti MikroTik, come web app self-hosted. Due programmi G
 | `tcp` | porta aperta e tempo di connessione |
 | `routeros` | CPU, RAM, uptime, byte e stato delle interfacce via API REST di RouterOS 7 |
 | `snmp` | uptime e contatori IF-MIB via SNMP v2c, per apparati non MikroTik |
+| `uisp` | stato, CPU, RAM, uptime, segnale e temperatura dei dispositivi Ubiquiti, letti dal controller UISP |
 
 - Esegue le sonde con un pool di worker (`POLLER_WORKERS`, predefinito 64), distribuite nel tempo.
 - Scrive le metriche a lotti con `COPY` e registra ogni cambio di stato nella tabella `events`.
 - Ascolta gli annunci MNDP (UDP 5678) e salva i dispositivi MikroTik trovati in `discovered`.
 - Espone i contatori su `http://localhost:9101/healthz`.
 
-## Avvio con Docker
+## Installazione
+
+La guida passo passo è in [docs/INSTALLAZIONE.md](docs/INSTALLAZIONE.md). In breve:
+
+### Avvio con Docker
 
 ```sh
 cp .env.example .env   # poi cambia password e SECRET_KEY
@@ -70,6 +75,5 @@ Opzioni del simulatore: `-fail` percentuale di dispositivi guasti, `-latency` la
 
 ## Da fare
 
-- Driver UISP.
 - SNMP v3 e sonde HTTP e DNS.
 - Lettura dei vicini via API e scansione di subnet.

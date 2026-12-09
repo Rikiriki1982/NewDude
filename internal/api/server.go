@@ -90,6 +90,12 @@ func New(st *store.Store, log *slog.Logger, secureCookies bool, static fs.FS) *S
 	s.mux.Handle("GET /api/settings/notify", s.auth(false, s.getNotifySettings))
 	s.mux.Handle("PUT /api/settings/notify", s.auth(true, s.putNotifySettings))
 
+	s.mux.Handle("GET /api/integrations", s.auth(true, s.listIntegrations))
+	s.mux.Handle("POST /api/integrations", s.auth(true, s.saveIntegration))
+	s.mux.Handle("PUT /api/integrations/{id}", s.auth(true, s.saveIntegration))
+	s.mux.Handle("DELETE /api/integrations/{id}", s.auth(true, s.deleteIntegration))
+	s.mux.Handle("POST /api/integrations/{id}/sync", s.auth(true, s.syncIntegration))
+
 	s.mux.Handle("GET /api/users", s.auth(true, s.listUsers))
 	s.mux.Handle("POST /api/users", s.auth(true, s.createUser))
 	s.mux.Handle("PUT /api/users/{id}", s.auth(true, s.updateUser))

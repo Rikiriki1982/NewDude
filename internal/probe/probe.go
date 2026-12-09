@@ -41,6 +41,7 @@ func NewRegistry(privilegedPing bool) Registry {
 		"tcp":      &TCP{},
 		"routeros": NewRouterOS(),
 		"snmp":     &SNMP{},
+		"uisp":     NewUISP(),
 	}
 }
 
@@ -49,7 +50,7 @@ func (r Registry) Run(ctx context.Context, p store.ProbeSpec) Result {
 	if !ok {
 		return Result{Status: StatusUnknown, Message: fmt.Sprintf("tipo di sonda sconosciuto: %s", p.Kind)}
 	}
-	if p.CredErr != "" && (p.Kind == "routeros" || p.Kind == "snmp") {
+	if p.CredErr != "" && (p.Kind == "routeros" || p.Kind == "snmp" || p.Kind == "uisp") {
 		return Result{Status: StatusUnknown, Message: p.CredErr}
 	}
 	return pr.Probe(ctx, p)

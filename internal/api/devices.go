@@ -132,7 +132,7 @@ func (in *deviceIn) validate() string {
 	if in.Kind == "" {
 		in.Kind = "mikrotik"
 	}
-	if in.Kind != "mikrotik" && in.Kind != "generic" {
+	if in.Kind != "mikrotik" && in.Kind != "generic" && in.Kind != "uisp" {
 		return "tipo non valido"
 	}
 	if in.APIScheme == "" {
@@ -276,7 +276,7 @@ func (s *Server) createProbe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch in.Kind {
-	case "ping", "routeros", "snmp":
+	case "ping", "routeros", "snmp", "uisp":
 	case "tcp":
 		if in.Port == nil || *in.Port < 1 || *in.Port > 65535 {
 			fail(w, http.StatusBadRequest, "porta non valida")

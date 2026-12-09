@@ -1,4 +1,7 @@
 # Avvio: copia .env.example in .env, cambia le password, poi `docker compose up -d`.
+# Con HTTPS automatico (serve un dominio che punta a questo server):
+#   docker compose --profile https up -d
+# Guida completa: docs/INSTALLAZIONE.md
 services:
   db:
     image: timescale/timescaledb:latest-pg16
@@ -17,8 +20,9 @@ services:
     restart: unless-stopped
 
   server:
+    # Immagine pubblicata da GitHub; se non è disponibile viene compilata da qui.
+    image: ${NEWDUDE_IMAGE:-ghcr.io/rikiriki1982/newdude:latest}
     build: .
-    image: newdude
     depends_on:
       db:
         condition: service_healthy
@@ -35,7 +39,7 @@ services:
     restart: unless-stopped
 
   poller:
-    image: newdude
+    image: ${NEWDUDE_IMAGE:-ghcr.io/rikiriki1982/newdude:latest}
     entrypoint: ["/usr/local/bin/poller"]
     depends_on:
       db:
@@ -57,5 +61,21 @@ services:
     user: "0:0"  # i socket ICMP raw richiedono root nel container
     restart: unless-stopped
 
+  # Proxy HTTPS con certificato Let's Encrypt automatico (facoltativo).
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["https"]
+    depends_on: [server]
+    environment:
+      DOMAIN: ${DOMAIN:-}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+    restart: unless-stopped
+
 volumes:
   dbdata:
+  caddydata:

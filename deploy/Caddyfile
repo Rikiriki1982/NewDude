@@ -1,0 +1,5 @@
+# HTTPS automatico con Let's Encrypt. Il dominio arriva dalla variabile DOMAIN.
+{$DOMAIN} {
+	encode zstd gzip
+	reverse_proxy server:8080
+}

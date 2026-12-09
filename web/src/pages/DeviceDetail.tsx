@@ -9,7 +9,7 @@ import { DeviceForm } from './Devices'
 const ranges = [
   { label: '1 ora', s: 3600 }, { label: '24 ore', s: 86400 }, { label: '7 giorni', s: 7 * 86400 }, { label: '30 giorni', s: 30 * 86400 },
 ]
-const probeLabel: Record<string, string> = { ping: 'Ping', tcp: 'Porta TCP', routeros: 'API RouterOS', snmp: 'SNMP' }
+const probeLabel: Record<string, string> = { ping: 'Ping', tcp: 'Porta TCP', routeros: 'API RouterOS', snmp: 'SNMP', uisp: 'UISP' }
 
 export default function DeviceDetail() {
   const id = Number(useParams().id)
@@ -57,10 +57,11 @@ export default function DeviceDetail() {
             <option value="1440">per 24 ore</option>
             <option value="10080">per 7 giorni</option>
           </select>
-          <button className="secondary" onClick={() => setEditing(e => !e)}>{editing ? 'Annulla' : 'Modifica'}</button>
+          {device.kind !== 'uisp' && <button className="secondary" onClick={() => setEditing(e => !e)}>{editing ? 'Annulla' : 'Modifica'}</button>}
           <button className="danger" onClick={remove}>Elimina</button>
         </>}
       </div>
+      {device.kind === 'uisp' && <p className="muted small">Importato da UISP: nome, indirizzo e modello si aggiornano da soli a ogni sincronizzazione.</p>}
       {editing && <DeviceForm device={device} onDone={() => { setEditing(false); load() }} />}
 
       <section>
@@ -128,7 +129,7 @@ function AddProbe({ deviceId, onAdded }: { deviceId: number; onAdded: () => void
 const metricLabel = (n: string) => {
   const m: Record<string, string> = {
     'cpu.load_pct': 'CPU', 'mem.used_pct': 'Memoria usata', 'uptime_s': 'Uptime',
-    'ping.rtt_ms': 'Latenza ping', 'ping.loss_pct': 'Perdita pacchetti', 'tcp.connect_ms': 'Tempo di connessione',
+    'ping.rtt_ms': 'Latenza ping', 'wireless.signal_dbm': 'Segnale radio (dBm)', 'temperature_c': 'Temperatura (°C)', 'ping.loss_pct': 'Perdita pacchetti', 'tcp.connect_ms': 'Tempo di connessione',
   }
   if (m[n]) return m[n]
   const r = n.match(/^if\.(.+)\.(rx_bytes|tx_bytes|running)$/)

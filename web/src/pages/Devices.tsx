@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { api, statusLabel, type Device } from '../api'
+import { api, kindLabel, statusLabel, type Device } from '../api'
 import { useLive } from '../live'
 import { useIsAdmin } from '../App'
 
@@ -36,8 +36,8 @@ export default function Devices() {
               <tr key={d.id}>
                 <td><span className={`dot ${d.status}`} /> {statusLabel[d.status]}</td>
                 <td><Link to={`/dispositivi/${d.id}`}>{d.name}</Link></td>
-                <td className="mono">{d.address}{d.api_port ? `:${d.api_port}` : ''}</td>
-                <td>{d.kind === 'mikrotik' ? 'MikroTik' : 'Generico'}</td>
+                <td className="mono">{d.address}{d.api_port && d.kind === 'mikrotik' ? `:${d.api_port}` : ''}</td>
+                <td>{kindLabel[d.kind] ?? d.kind}</td>
                 <td>{d.model ?? '–'}</td>
                 <td>{d.os_version ?? '–'}</td>
               </tr>

@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { api, type Channel, type NotifySettings, type UserRow } from '../api'
+import { ago, api, type Channel, type Integration, type NotifySettings, type UserRow } from '../api'
 import { useIsAdmin, useUser } from '../App'
 
 export default function Settings() {
@@ -8,6 +8,7 @@ export default function Settings() {
     <div className="page">
       <div className="page-head"><h1>Impostazioni</h1></div>
       {isAdmin && <Notifications />}
+      {isAdmin && <Integrations />}
       {isAdmin && <Users />}
       <OwnPassword />
     </div>
@@ -250,5 +251,115 @@ function OwnPassword() {
       </form>
       {msg && <p className={msg.ok ? 'muted' : 'error'}>{msg.text}</p>}
     </section>
+  )
+}
+
+// ---------- Integrazioni ----------
+
+function Integrations() {
+  const [items, setItems] = useState<Integration[] | null>(null)
+  const [editing, setEditing] = useState<Integration | 'new' | null>(null)
+  const [results, setResults] = useState<Record<number, string>>({})
+  const [error, setError] = useState('')
+
+  const load = () => api.integrations().then(setItems).catch(e => setError(e.message))
+  useEffect(() => { load() }, [])
+
+  const describe = (r: { sync: { total: number; added: number }; error?: string }) =>
+    r.error ? `Errore: ${r.error}` : `${r.sync.total} dispositivi in UISP, ${r.sync.added} nuovi importati`
+
+  const sync = async (i: Integration) => {
+    setResults(x => ({ ...x, [i.id]: 'Sincronizzazione…' }))
+    try {
+      const r = await api.syncIntegration(i.id)
+      setResults(x => ({ ...x, [i.id]: describe(r) }))
+      load()
+    } catch (e) {
+      setResults(x => ({ ...x, [i.id]: `Errore: ${(e as Error).message}` }))
+    }
+  }
+
+  const remove = async (i: Integration) => {
+    if (!window.confirm(`Eliminare ${i.name}? Verranno rimossi anche i ${i.devices} dispositivi importati e il loro storico.`)) return
+    await api.deleteIntegration(i.id).catch(e => setError(e.message))
+    load()
+  }
+
+  return (
+    <section className="card stack">
+      <h2>Ubiquiti UISP</h2>
+      <p className="muted small">Importa i dispositivi dal tuo controller UISP e ne legge stato, CPU, memoria, segnale e temperatura. La sincronizzazione parte ogni 5 minuti.</p>
+      {error && <p className="error">{error}</p>}
+      {items && items.length > 0 && (
+        <table>
+          <thead><tr><th>Nome</th><th>Indirizzo</th><th>Dispositivi</th><th>Ultima sincronizzazione</th><th /></tr></thead>
+          <tbody>
+            {items.map(i => (
+              <tr key={i.id}>
+                <td>{i.name}{!i.enabled && <span className="muted small"> (disattivata)</span>}</td>
+                <td className="mono">{i.url}</td>
+                <td>{i.devices}</td>
+                <td>{ago(i.last_sync)}{i.last_error && <div className="error small">{i.last_error}</div>}</td>
+                <td><div className="row">
+                  <button className="link" onClick={() => sync(i)}>Sincronizza ora</button>
+                  <button className="link" onClick={() => setEditing(i)}>Modifica</button>
+                  <button className="link" onClick={() => remove(i)}>Elimina</button>
+                  {results[i.id] && <span className={'small ' + (results[i.id].startsWith('Errore') ? 'error' : 'muted')}>{results[i.id]}</span>}
+                </div></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {editing ? <IntegrationForm item={editing === 'new' ? undefined : editing} describe={describe}
+        onDone={msg => { setEditing(null); load(); if (msg) setError(msg.startsWith('Errore') ? msg : '') }} />
+        : <div><button className="secondary" onClick={() => setEditing('new')}>Collega UISP</button></div>}
+    </section>
+  )
+}
+
+function IntegrationForm({ item, describe, onDone }: {
+  item?: Integration
+  describe: (r: { sync: { total: number; added: number }; error?: string }) => string
+  onDone: (msg?: string) => void
+}) {
+  const [f, setF] = useState({ name: item?.name ?? 'UISP', url: item?.url ?? 'https://', token: '', insecure_tls: item?.insecure_tls ?? false, enabled: item?.enabled ?? true })
+  const [status, setStatus] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    setBusy(true)
+    setStatus('Collegamento e prima sincronizzazione…')
+    try {
+      const r = await api.saveIntegration(item?.id ?? null, f)
+      if (r.error) {
+        setStatus(describe(r) + '. La configurazione è salvata: correggi e salva di nuovo.')
+        if (!item && r.id) onDone(describe(r))
+      } else {
+        onDone()
+      }
+    } catch (err) {
+      setStatus(`Errore: ${(err as Error).message}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form className="form-grid sub-card" onSubmit={submit}>
+      <label>Nome<input value={f.name} onChange={e => setF({ ...f, name: e.target.value })} required /></label>
+      <label>Indirizzo di UISP<input value={f.url} onChange={e => setF({ ...f, url: e.target.value })} placeholder="https://uisp.esempio.it" required /></label>
+      <label>Token API<input type="password" value={f.token} onChange={e => setF({ ...f, token: e.target.value })}
+        placeholder={item?.has_token ? 'invariato' : ''} required={!item} autoComplete="off" /></label>
+      <label className="check"><input type="checkbox" checked={f.insecure_tls} onChange={e => setF({ ...f, insecure_tls: e.target.checked })} /> Accetta certificato autofirmato</label>
+      {item && <label className="check"><input type="checkbox" checked={f.enabled} onChange={e => setF({ ...f, enabled: e.target.checked })} /> Attiva</label>}
+      <p className="muted small span">In UISP: Impostazioni, Utenti, Token API. Basta un token in sola lettura.</p>
+      {status && <p className={'span small ' + (status.startsWith('Errore') ? 'error' : 'muted')}>{status}</p>}
+      <div className="row span">
+        <button type="submit" disabled={busy}>{busy ? 'Attendi…' : 'Salva e sincronizza'}</button>
+        <button type="button" className="secondary" onClick={() => onDone()}>Annulla</button>
+      </div>
+    </form>
   )
 }

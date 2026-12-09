@@ -102,3 +102,25 @@ func TestTCP(t *testing.T) {
 		t.Fatalf("porta chiusa: %s", r.Status)
 	}
 }
+
+func TestUISP(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`[{"ipAddress":"10.0.0.2","identification":{"id":"a1","name":"AP","modelName":"LiteAP GPS","firmwareVersion":"8.7.11"},"overview":{"status":"active","cpu":12,"ram":40,"signal":-60}},
+			{"ipAddress":"10.0.0.3","identification":{"id":"b2","name":"CPE"},"overview":{"status":"disconnected"}}]`))
+	}))
+	defer srv.Close()
+	u := NewUISP()
+	spec := store.ProbeSpec{ExternalID: "a1", UISPURL: srv.URL, UISPToken: "t", Timeout: time.Second}
+	r := u.Probe(context.Background(), spec)
+	if r.Status != StatusUp || len(r.Samples) != 3 || r.Message != "LiteAP GPS 8.7.11" {
+		t.Fatalf("%+v", r)
+	}
+	spec.ExternalID = "b2"
+	if r := u.Probe(context.Background(), spec); r.Status != StatusDown || r.Message != "stato UISP: disconnected" {
+		t.Fatalf("%+v", r)
+	}
+	spec.ExternalID = "zz"
+	if r := u.Probe(context.Background(), spec); r.Status != StatusUnknown {
+		t.Fatalf("%+v", r)
+	}
+}

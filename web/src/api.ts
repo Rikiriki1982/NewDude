@@ -16,6 +16,11 @@ export interface Channel {
   config: Record<string, string>; secrets_set: string[]
 }
 export interface NotifySettings { delay_s: number; recovery: boolean }
+export interface Integration {
+  id: number; kind: 'uisp'; name: string; url: string; insecure_tls: boolean; has_token: boolean
+  enabled: boolean; last_sync: string | null; last_error: string | null; devices: number
+}
+export interface SyncReply { id?: number; sync: { total: number; added: number; updated: number }; error?: string }
 export interface UserRow extends User { created_at: string }
 
 export interface Probe {
@@ -92,6 +97,12 @@ export const api = {
   notifySettings: () => call<NotifySettings>('GET', '/settings/notify'),
   saveNotifySettings: (s: NotifySettings) => call<void>('PUT', '/settings/notify', s),
 
+  integrations: () => call<Integration[]>('GET', '/integrations'),
+  saveIntegration: (id: number | null, i: { name: string; url: string; token: string; insecure_tls: boolean; enabled: boolean }) =>
+    call<SyncReply>(id ? 'PUT' : 'POST', id ? `/integrations/${id}` : '/integrations', i),
+  syncIntegration: (id: number) => call<SyncReply>('POST', `/integrations/${id}/sync`),
+  deleteIntegration: (id: number) => call<void>('DELETE', `/integrations/${id}`),
+
   users: () => call<UserRow[]>('GET', '/users'),
   createUser: (u: { email: string; password: string; role: string }) => call<{ id: number }>('POST', '/users', u),
   updateUser: (id: number, u: { role: string; password?: string }) => call<void>('PUT', `/users/${id}`, u),
@@ -108,6 +119,8 @@ export const api = {
   addLink: (map: number, l: { node_a: number; node_b: number; probe_id?: number; iface?: string }) => call<{ id: number }>('POST', `/maps/${map}/links`, l),
   deleteLink: (map: number, link: number) => call<void>('DELETE', `/maps/${map}/links/${link}`),
 }
+
+export const kindLabel: Record<string, string> = { mikrotik: 'MikroTik', generic: 'Generico', uisp: 'Ubiquiti (UISP)' }
 
 export const statusLabel: Record<Status, string> = { up: 'Attivo', down: 'Giù', unknown: 'Sconosciuto' }
 
