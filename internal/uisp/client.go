@@ -43,6 +43,8 @@ type Device struct {
 		Temperature  *float64 `json:"temperature"`
 		WirelessMode string   `json:"wirelessMode"`
 		Stations     *float64 `json:"stationsCount"` // client agganciati (solo AP)
+		CapDown      *float64 `json:"downlinkCapacity"` // capacità del link radio, bit/s
+		CapUp        *float64 `json:"uplinkCapacity"`
 	} `json:"overview"`
 	Attributes struct {
 		SSID     string `json:"ssid"`

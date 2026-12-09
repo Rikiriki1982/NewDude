@@ -76,6 +76,7 @@ type pending struct {
 	Message  string
 	At       time.Time
 	Recovery bool
+	Below    int // dispositivi a valle che non rispondono
 }
 
 var probeNames = map[string]string{"ping": "Ping", "tcp": "Porta TCP", "routeros": "API RouterOS", "snmp": "SNMP"}
@@ -105,7 +106,7 @@ func (n *Notifier) Run(ctx context.Context) {
 
 // Guasti ancora in corso da almeno delay, non ancora notificati, di dispositivi non silenziati.
 const downSQL = `
-	SELECT e.id, d.name, d.address, p.kind, COALESCE(e.message,''), e.at, false
+	SELECT e.id, d.name, d.address, p.kind, COALESCE(e.message,''), e.at, false, device_down_below(d.id)
 	FROM events e
 	JOIN probes p ON p.id = e.probe_id
 	JOIN devices d ON d.id = p.device_id
@@ -115,12 +116,14 @@ const downSQL = `
 	  AND e.at > now() - interval '1 day'
 	  AND s.status = 'down' AND s.changed_at = e.at
 	  AND (d.muted_until IS NULL OR d.muted_until < now())
+	  -- Se non risponde un dispositivo da cui dipende, l'allarme è suo, non di questo.
+	  AND NOT device_ancestor_down(d.id)
 	  AND NOT EXISTS (SELECT 1 FROM notifications n WHERE n.event_id = e.id)
 	ORDER BY e.id`
 
 // Ritorni alla normalità dopo un guasto che era stato notificato.
 const upSQL = `
-	SELECT e.id, d.name, d.address, p.kind, COALESCE(e.message,''), e.at, true
+	SELECT e.id, d.name, d.address, p.kind, COALESCE(e.message,''), e.at, true, 0
 	FROM events e
 	JOIN probes p ON p.id = e.probe_id
 	JOIN devices d ON d.id = p.device_id
@@ -142,7 +145,7 @@ func (n *Notifier) collect(ctx context.Context, sql string, args ...any) ([]pend
 	var out []pending
 	for rows.Next() {
 		var p pending
-		if err := rows.Scan(&p.EventID, &p.Device, &p.Address, &p.Probe, &p.Message, &p.At, &p.Recovery); err != nil {
+		if err := rows.Scan(&p.EventID, &p.Device, &p.Address, &p.Probe, &p.Message, &p.At, &p.Recovery, &p.Below); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -215,6 +218,9 @@ func Compose(items []pending) []Message {
 		}
 		if !p.Recovery && p.Message != "" {
 			s += ": " + p.Message
+		}
+		if !p.Recovery && p.Below > 0 {
+			s += fmt.Sprintf(" — %d dispositivi a valle irraggiungibili", p.Below)
 		}
 		return s
 	}

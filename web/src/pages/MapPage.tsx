@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   Background, ConnectionMode, Controls, Handle, MiniMap, Position, ReactFlow, ReactFlowProvider,
@@ -7,7 +7,7 @@ import {
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import { api, formatBps, type Device, type MapLink, type MapNode, type NetMap, type NodeKind, type Status } from '../api'
-import { clientCount, ContextMenu, deviceMenu, PreviewCard, type MenuItem } from '../preview'
+import { clientCount, ContextMenu, deviceMenu, HealthLine, PreviewCard, RemotePreview, type MenuItem } from '../preview'
 import { useLive } from '../live'
 import { useIsAdmin } from '../App'
 
@@ -55,7 +55,9 @@ function SubmapNodeView({ data, selected }: NodeProps<DeviceNode>) {
       <div className="map-node-name">{data.name}</div>
       <div className="counts">
         {data.total === 0 ? 'nessun dispositivo' : <>
-          <span className="dot up" /> {data.up}{data.down > 0 && <> · <span className="dot down" /> {data.down} giù</>} / {data.total}
+          <span className="dot up" /> {data.up}{data.down > 0 && <> · <span className="dot down" /> {data.down} giù</>}
+          {(data.src.health?.unreachable ?? 0) > 0 && <> · <span className="dot unreachable" /> {data.src.health!.unreachable}</>} / {data.total}
+          {(data.src.health?.aps ?? 0) > 0 && <> · {data.src.health!.aps} AP, {data.src.health!.clients} client</>}
         </>}
       </div>
     </div>
@@ -109,6 +111,7 @@ function MapEditor() {
   const [hover, setHover] = useState<{ node: MapNode; x: number; y: number } | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null)
   const closeMenu = useCallback(() => setMenu(null), [])
+  const fitted = useRef<number | null>(null)
   const [error, setError] = useState('')
 
   const mapId = id ? Number(id) : null
@@ -134,6 +137,15 @@ function MapEditor() {
 
   // Le posizioni arrivano dal server solo al caricamento; durante il
   // trascinamento comanda React Flow.
+  // Cambiando mappa: via anteprima e menu, e si inquadra la nuova mappa.
+  useEffect(() => { setHover(null); setMenu(null); setSelectedLink(null) }, [mapId])
+  useEffect(() => {
+    if (!map || fitted.current === map.id) return
+    fitted.current = map.id
+    const t = window.setTimeout(() => flow.fitView({ padding: 0.1 }), 60)
+    return () => window.clearTimeout(t)
+  }, [map, flow])
+
   useEffect(() => {
     if (!map) return
     setNodes(prev => {
@@ -173,7 +185,8 @@ function MapEditor() {
       const ends = [l.node_a, l.node_b]
         .filter(id => { const k = kindOf(id); return k === 'device' || k === 'submap' })
         .map(id => nodeStatus.get(String(id)))
-      const st = ends.includes('down') ? 'down' : ends.length > 0 && ends.every(s => s === 'up') ? 'up' : 'unknown'
+      const st = ends.includes('down') ? 'down' : ends.includes('unreachable') ? 'unreachable'
+        : ends.length > 0 && ends.every(s => s === 'up') ? 'up' : 'unknown'
       const label = l.rx_bps != null || l.tx_bps != null ? `↓ ${formatBps(l.rx_bps)}  ↑ ${formatBps(l.tx_bps)}` : undefined
       // Collega i lati dei due nodi che si guardano.
       const pa = nodePos.get(String(l.node_a)), pb = nodePos.get(String(l.node_b))
@@ -255,7 +268,8 @@ function MapEditor() {
     const src = n.data.src
     let items: MenuItem[] = []
     if (src.kind === 'device' && src.device_id != null) {
-      items = deviceMenu({ deviceId: src.device_id, name: src.name, address: src.address, kind: src.device_kind, maps: src.maps, currentMap: mapId ?? undefined })
+      items = deviceMenu({ deviceId: src.device_id, name: src.name, address: src.address, kind: src.device_kind, maps: src.maps,
+        currentMap: mapId ?? undefined, clients: src.metrics?.['wireless.clients'], isAdmin })
     } else if (src.kind === 'submap' && src.target_map_id != null) {
       items = [{ title: src.name }, { label: 'Apri la mappa', to: `/mappa/${src.target_map_id}` },
         { label: 'Percorso da qui', to: `/percorso?da=m${src.target_map_id}` }]
@@ -273,12 +287,13 @@ function MapEditor() {
     if (!hover) return null
     const n = hover.node
     if (n.kind === 'device') {
-      return <PreviewCard d={{ name: n.name, address: n.address, status: n.status, info: n.info, metrics: n.metrics, maps: n.maps }}
-        x={hover.x} y={hover.y} extra={<div className="muted small">Tasto destro per entrare nel dispositivo</div>} />
+      return <RemotePreview deviceId={n.device_id!} x={hover.x} y={hover.y}
+        initial={{ name: n.name, address: n.address, status: n.status, info: n.info, metrics: n.metrics, maps: n.maps }}
+        extra={<div className="muted small">Tasto destro per entrare nel dispositivo</div>} />
     }
     if (n.kind === 'submap') {
       return <PreviewCard d={{ name: n.name, status: n.status }} x={hover.x} y={hover.y}
-        extra={<div className="small">{n.total} dispositivi: {n.up} su{n.down > 0 ? `, ${n.down} giù` : ''}{n.total - n.up - n.down > 0 ? `, ${n.total - n.up - n.down} senza stato` : ''}
+        extra={<div className="small">{n.health ? <HealthLine h={n.health} /> : <>{n.total} dispositivi: {n.up} su{n.down > 0 ? `, ${n.down} giù` : ''}</>}
           <div className="muted">Doppio clic per entrare nella mappa</div></div>} />
     }
     return null

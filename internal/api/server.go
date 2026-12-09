@@ -32,6 +32,8 @@ type Server struct {
 	secure bool
 	hub    *hub
 	mux    *http.ServeMux
+
+	parentsKick chan struct{} // ricalcolo delle dipendenze
 }
 
 type user struct {
@@ -46,7 +48,7 @@ var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("dummy-password"), bcrypt.
 
 // New crea il server. static contiene l'interfaccia compilata (può essere nil).
 func New(st *store.Store, log *slog.Logger, secureCookies bool, static fs.FS) *Server {
-	s := &Server{st: st, log: log, secure: secureCookies, mux: http.NewServeMux()}
+	s := &Server{st: st, log: log, secure: secureCookies, mux: http.NewServeMux(), parentsKick: make(chan struct{}, 1)}
 	s.hub = newHub(st, log)
 
 	s.mux.HandleFunc("POST /api/login", s.login)
@@ -57,7 +59,7 @@ func New(st *store.Store, log *slog.Logger, secureCookies bool, static fs.FS) *S
 	s.mux.Handle("POST /api/devices", s.auth(true, s.createDevice))
 	s.mux.Handle("POST /api/devices/import", s.auth(true, s.importDevices))
 	s.mux.Handle("POST /api/import/dude", s.auth(true, s.uploadDude))
-	s.mux.Handle("POST /api/import/dude/{token}", s.auth(true, s.applyDude))
+	s.mux.Handle("POST /api/import/dude/{token}", s.auth(true, s.kicking(s.applyDude)))
 	s.mux.Handle("DELETE /api/import/dude/{token}", s.auth(true, s.cancelDude))
 	s.mux.Handle("GET /api/devices/{id}", s.auth(false, s.getDevice))
 	s.mux.Handle("PUT /api/devices/{id}", s.auth(true, s.updateDevice))
@@ -75,15 +77,19 @@ func New(st *store.Store, log *slog.Logger, secureCookies bool, static fs.FS) *S
 
 	s.mux.Handle("GET /api/devices/{id}/preview", s.auth(false, s.previewDevice))
 	s.mux.Handle("GET /api/topology", s.auth(false, s.topology))
+	s.mux.Handle("GET /api/topology/root", s.auth(false, s.getRoot))
+	s.mux.Handle("GET /api/topology/diff", s.auth(false, s.topologyDiff))
+	s.mux.Handle("PUT /api/topology/root", s.auth(true, s.setRoot))
+	s.mux.Handle("PUT /api/devices/{id}/parent", s.auth(true, s.setParent))
 	s.mux.Handle("GET /api/maps", s.auth(false, s.listMaps))
 	s.mux.Handle("POST /api/maps", s.auth(true, s.createMap))
 	s.mux.Handle("GET /api/maps/{id}", s.auth(false, s.getMap))
-	s.mux.Handle("DELETE /api/maps/{id}", s.auth(true, s.deleteMap))
-	s.mux.Handle("POST /api/maps/{id}/nodes", s.auth(true, s.addNode))
+	s.mux.Handle("DELETE /api/maps/{id}", s.auth(true, s.kicking(s.deleteMap)))
+	s.mux.Handle("POST /api/maps/{id}/nodes", s.auth(true, s.kicking(s.addNode)))
 	s.mux.Handle("PUT /api/maps/{id}/nodes/{node}", s.auth(true, s.moveNode))
-	s.mux.Handle("DELETE /api/maps/{id}/nodes/{node}", s.auth(true, s.deleteNode))
-	s.mux.Handle("POST /api/maps/{id}/links", s.auth(true, s.addLink))
-	s.mux.Handle("DELETE /api/maps/{id}/links/{link}", s.auth(true, s.deleteLink))
+	s.mux.Handle("DELETE /api/maps/{id}/nodes/{node}", s.auth(true, s.kicking(s.deleteNode)))
+	s.mux.Handle("POST /api/maps/{id}/links", s.auth(true, s.kicking(s.addLink)))
+	s.mux.Handle("DELETE /api/maps/{id}/links/{link}", s.auth(true, s.kicking(s.deleteLink)))
 
 	s.mux.Handle("GET /api/live", s.auth(false, s.hub.serveWS))
 
@@ -115,7 +121,18 @@ func New(st *store.Store, log *slog.Logger, secureCookies bool, static fs.FS) *S
 }
 
 // Run avvia il ciclo che invia gli aggiornamenti in tempo reale.
-func (s *Server) Run(ctx context.Context) { s.hub.run(ctx) }
+// kicking ricalcola le dipendenze dopo una modifica alle mappe.
+func (s *Server) kicking(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		h(w, r)
+		s.kickParents()
+	}
+}
+
+func (s *Server) Run(ctx context.Context) {
+	go s.runParents(ctx)
+	s.hub.run(ctx)
+}
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")

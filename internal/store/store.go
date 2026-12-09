@@ -2,6 +2,7 @@
 package store
 
 import (
+	"strings"
 	"context"
 	"embed"
 	"fmt"
@@ -248,4 +249,31 @@ func (s *Store) UpsertDiscovered(ctx context.Context, d Discovered) error {
 		  interface=EXCLUDED.interface, source=EXCLUDED.source, last_seen=now()`,
 		d.MAC, d.Address, d.Identity, d.Platform, d.Version, d.Board, d.Interface, d.Source)
 	return err
+}
+
+// Neighbor è un vicino visto da un dispositivo (MNDP, LLDP o CDP).
+type Neighbor struct {
+	Iface, MAC, Address, Identity, Platform, Board string
+}
+
+// WriteNeighbors sostituisce i vicini di un dispositivo con quelli appena letti.
+func (s *Store) WriteNeighbors(ctx context.Context, deviceID int64, ns []Neighbor) error {
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `DELETE FROM neighbors WHERE device_id=$1`, deviceID); err != nil {
+		return err
+	}
+	for _, n := range ns {
+		if _, err := tx.Exec(ctx, `INSERT INTO neighbors(device_id,iface,mac,address,identity,platform,board)
+			VALUES($1,$2,$3,NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),NULLIF($7,''))
+			ON CONFLICT (device_id,iface,mac) DO UPDATE SET address=EXCLUDED.address, identity=EXCLUDED.identity,
+			platform=EXCLUDED.platform, board=EXCLUDED.board, seen_at=now()`,
+			deviceID, n.Iface, strings.ToUpper(n.MAC), n.Address, n.Identity, n.Platform, n.Board); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }

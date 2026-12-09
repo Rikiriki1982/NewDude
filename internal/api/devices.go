@@ -41,15 +41,27 @@ type probeOut struct {
 
 // deviceStatusSQL calcola lo stato del dispositivo dalle sue sonde:
 // giù se almeno una è giù, su se tutte sono su, altrimenti sconosciuto.
+// Un dispositivo giù che dipende (padre, nonno, ...) da uno che non risponde
+// è "unreachable": il guasto è più a monte, non suo.
 const deviceStatusSQL = `
-	SELECT d.id,
-	  CASE WHEN bool_or(s.status='down') THEN 'down'
-	       WHEN count(p.id) > 0 AND bool_and(COALESCE(s.status,'unknown')='up') THEN 'up'
-	       ELSE 'unknown' END
-	FROM devices d
-	LEFT JOIN probes p ON p.device_id=d.id AND p.enabled
-	LEFT JOIN probe_state s ON s.probe_id=p.id
-	GROUP BY d.id`
+	WITH RECURSIVE base AS (
+	  SELECT d.id, d.parent_id,
+	    CASE WHEN bool_or(s.status='down') THEN 'down'
+	         WHEN count(p.id) > 0 AND bool_and(COALESCE(s.status,'unknown')='up') THEN 'up'
+	         ELSE 'unknown' END AS status,
+	    COALESCE(bool_or(p.kind IN ('ping','uisp') AND s.status='down'), false) AS unreach
+	  FROM devices d
+	  LEFT JOIN probes p ON p.device_id=d.id AND p.enabled
+	  LEFT JOIN probe_state s ON s.probe_id=p.id
+	  GROUP BY d.id),
+	chain(id, anc_down, depth) AS (
+	  SELECT id, false, 0 FROM base WHERE parent_id IS NULL
+	  UNION ALL
+	  SELECT b.id, c.anc_down OR pb.unreach, c.depth+1
+	  FROM chain c JOIN base b ON b.parent_id=c.id JOIN base pb ON pb.id=c.id
+	  WHERE c.depth < 64)
+	SELECT b.id, CASE WHEN b.status='down' AND COALESCE(ch.anc_down, false) THEN 'unreachable' ELSE b.status END
+	FROM base b LEFT JOIN chain ch ON ch.id=b.id`
 
 const deviceCols = `d.id,d.name,d.address,d.kind,d.mac,d.model,d.os_version,d.api_user,d.api_scheme,d.api_port,
 	COALESCE(d.api_pass,'')<>'', COALESCE(d.snmp_community,'')<>'', COALESCE(st.status,'unknown'),

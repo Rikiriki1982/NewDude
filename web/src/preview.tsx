@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { api, statusLabel, type DevicePreview, type MapRef, type Metrics, type Status } from './api'
+import { api, formatBps, statusLabel, type Dependency, type DevicePreview, type Health, type MapRef, type Metrics, type Status } from './api'
 
 // Anteprima di un dispositivo e menu del tasto destro, usati da mappe e percorso.
 
@@ -32,6 +32,48 @@ function Bar({ label, v }: { label: string; v?: number }) {
 
 export interface PreviewData {
   name: string; address?: string; status: Status; info?: string; metrics?: Metrics; maps?: MapRef[]
+  dependency?: Dependency; series?: DevicePreview['series']; health?: Health
+}
+
+// Mini-grafico delle ultime 2 ore.
+function Spark({ label, pts, unit, max }: { label: string; pts?: [number, number][]; unit: string; max?: number }) {
+  if (!pts || pts.length < 2) return null
+  const t0 = pts[0][0], t1 = pts[pts.length - 1][0]
+  const hi = max ?? Math.max(1, ...pts.map(p => p[1]))
+  const d = pts.map((p, i) => `${i ? 'L' : 'M'}${((p[0] - t0) / (t1 - t0 || 1)) * 100},${20 - (p[1] / hi) * 18}`).join(' ')
+  const last = pts[pts.length - 1][1]
+  return (
+    <div className="pv-spark">
+      <span>{label}</span>
+      <svg viewBox="0 0 100 22" preserveAspectRatio="none"><path d={d} fill="none" stroke="var(--accent)" strokeWidth="1.5" vectorEffect="non-scaling-stroke" /></svg>
+      <b>{Math.round(last)}{unit}</b>
+    </div>
+  )
+}
+
+// Riepilogo di una sede: dispositivi su/giù, AP, client, carico peggiore.
+export function HealthLine({ h }: { h?: Health }) {
+  if (!h) return null
+  return (
+    <div className="health">
+      <span><b>{h.up}</b>/{h.total} su</span>
+      {h.down > 0 && <span className="bad"><b>{h.down}</b> giù</span>}
+      {h.unreachable > 0 && <span><b>{h.unreachable}</b> irraggiungibili</span>}
+      {h.aps > 0 && <span><b>{h.aps}</b> AP · <b>{h.clients}</b> client</span>}
+      {h.max_cpu != null && <span title={h.max_cpu_name}>CPU max <b className={h.max_cpu >= 80 ? 'bad' : ''}>{Math.round(h.max_cpu)}%</b></span>}
+    </div>
+  )
+}
+
+// Qualità di un ponte radio, per le etichette dei collegamenti.
+export function linkQuality(m?: Metrics): string | null {
+  if (!m) return null
+  const parts: string[] = []
+  if (m['wireless.signal_dbm'] != null) parts.push(`${Math.round(m['wireless.signal_dbm'])} dBm`)
+  if (m['wireless.ccq_pct'] != null) parts.push(`CCQ ${Math.round(m['wireless.ccq_pct'])}%`)
+  if (m['wireless.capacity_down_bps'] != null) parts.push(`cap. ${formatBps(m['wireless.capacity_down_bps'])}/${formatBps(m['wireless.capacity_up_bps'] ?? null)}`)
+  else if (m['wireless.tx_rate_bps'] != null) parts.push(`rate ${formatBps(m['wireless.tx_rate_bps'])}`)
+  return parts.length ? parts.join(' · ') : null
 }
 
 export function PreviewCard({ d, x, y, extra }: { d: PreviewData; x: number; y: number; extra?: React.ReactNode }) {
@@ -51,6 +93,10 @@ export function PreviewCard({ d, x, y, extra }: { d: PreviewData; x: number; y: 
       {has ? <>
         <Bar label="CPU" v={m['cpu.load_pct']} />
         <Bar label="RAM" v={m['mem.used_pct']} />
+        <Spark label="CPU 2h" pts={d.series?.['cpu.load_pct']} unit="%" max={100} />
+        <Spark label="RAM 2h" pts={d.series?.['mem.used_pct']} unit="%" max={100} />
+        <Spark label="client 2h" pts={d.series?.['wireless.clients']} unit="" />
+        {linkQuality(m) && <div className="small">Ponte: <b>{linkQuality(m)}</b></div>}
         <div className="pv-facts">
           {m['wireless.clients'] != null && <span><b>{m['wireless.clients']}</b> client wireless</span>}
           {m['ppp.active'] != null && <span><b>{m['ppp.active']}</b> PPP attivi</span>}
@@ -60,6 +106,14 @@ export function PreviewCard({ d, x, y, extra }: { d: PreviewData; x: number; y: 
           {m['temperature_c'] != null && <span><b>{Math.round(m['temperature_c'])} °C</b></span>}
         </div>
       </> : d.address && <p className="muted small">CPU, RAM e client non disponibili: serve la sonda API RouterOS o UISP, con il dispositivo raggiungibile.</p>}
+      {d.dependency && (d.dependency.parent_name || d.dependency.below > 0) && (
+        <div className="pv-dep">
+          {d.dependency.parent_name && <span>Dipende da <b>{d.dependency.parent_name}</b>{d.dependency.parent_manual ? ' (scelto a mano)' : ''}</span>}
+          {d.dependency.below > 0 && <span><b>{d.dependency.below}</b> dispositivi a valle{d.dependency.below_down > 0 ? `, ${d.dependency.below_down} non rispondono` : ''}</span>}
+          {d.dependency.path && d.dependency.path.length > 2 && <span>{d.dependency.path.join(' → ')}</span>}
+        </div>
+      )}
+      <HealthLine h={d.health} />
       {d.maps && d.maps.length > 1 && <div className="muted small">Compare in {d.maps.length} mappe: {d.maps.map(x => x.name).join(', ')}</div>}
       {extra}
     </div>
@@ -67,15 +121,15 @@ export function PreviewCard({ d, x, y, extra }: { d: PreviewData; x: number; y: 
 }
 
 // Anteprima caricata dal server (per il percorso, dove i nodi non hanno le metriche).
-export function RemotePreview({ deviceId, x, y }: { deviceId: number; x: number; y: number }) {
+export function RemotePreview({ deviceId, x, y, initial, extra }: { deviceId: number; x: number; y: number; initial?: PreviewData; extra?: React.ReactNode }) {
   const [d, setD] = useState<DevicePreview | null>(null)
   useEffect(() => {
     let alive = true
     api.devicePreview(deviceId).then(p => alive && setD(p)).catch(() => {})
     return () => { alive = false }
   }, [deviceId])
-  if (!d) return null
-  return <PreviewCard d={d} x={x} y={y} />
+  if (!d) return initial ? <PreviewCard d={initial} x={x} y={y} extra={extra} /> : null
+  return <PreviewCard d={d} x={x} y={y} extra={extra} />
 }
 
 export type MenuItem = { label: string; to?: string; href?: string; onClick?: () => void; danger?: boolean } | 'sep' | { title: string }
@@ -113,6 +167,7 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
 // Voci per un dispositivo: scheda, interfaccia web, IP, percorso, altre mappe.
 export function deviceMenu(o: {
   deviceId: number; name: string; address?: string; kind?: string; maps?: MapRef[]; currentMap?: number
+  clients?: number; isAdmin?: boolean; onSetRoot?: () => void
 }): MenuItem[] {
   const items: MenuItem[] = [{ title: o.name }, { label: 'Apri la scheda del dispositivo', to: `/dispositivi/${o.deviceId}` }]
   if (o.address) {
@@ -120,7 +175,15 @@ export function deviceMenu(o: {
     items.push({ label: o.kind === 'mikrotik' ? 'Entra con WebFig' : 'Entra nell\'interfaccia web', href: web })
     items.push({ label: `Copia l'IP (${o.address})`, onClick: () => { navigator.clipboard?.writeText(o.address!) } })
   }
+  if (o.clients != null && o.clients > 1) items.push({ label: `Client collegati (${o.clients})`, to: `/percorso?da=d${o.deviceId}&liv=1` })
   items.push({ label: 'Percorso da qui', to: `/percorso?da=d${o.deviceId}` })
+  if (o.isAdmin) items.push({
+    label: 'Imposta come gateway principale', onClick: () => {
+      if (!window.confirm(`Usare ${o.name} come gateway principale? Le dipendenze di tutti i dispositivi verranno ricalcolate a partire da qui.`)) return
+      api.setRoot(o.deviceId).then(r => { window.alert(`Gateway principale: ${r.name}. ${r.with_parent} dispositivi hanno ora un padre.`); o.onSetRoot?.() })
+        .catch(e => window.alert(e.message))
+    },
+  })
   const others = (o.maps ?? []).filter(m => m.id !== o.currentMap)
   if (others.length > 0) {
     items.push('sep', { title: 'Si trova anche in' })

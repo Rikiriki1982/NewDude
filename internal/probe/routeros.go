@@ -104,11 +104,25 @@ func (r *RouterOS) Probe(ctx context.Context, p store.ProbeSpec) Result {
 		}
 		samples = append(samples, Sample{"if." + name + ".running", running})
 	}
+	// Vicini MNDP/LLDP/CDP: servono a confrontare le mappe con la rete reale.
+	var nbs []map[string]string
+	var neighbors []store.Neighbor
+	if err := r.get(ctx, p, "/ip/neighbor?.proplist=interface,mac-address,address,address4,identity,platform,board", &nbs); err == nil {
+		neighbors = []store.Neighbor{}
+		for _, n := range nbs {
+			addr := n["address4"]
+			if addr == "" {
+				addr = n["address"]
+			}
+			neighbors = append(neighbors, store.Neighbor{Iface: n["interface"], MAC: n["mac-address"], Address: addr,
+				Identity: n["identity"], Platform: n["platform"], Board: n["board"]})
+		}
+	}
 	msg := strings.TrimSpace(res["version"])
 	if b := res["board-name"]; b != "" {
 		msg = b + " " + msg
 	}
-	return Result{Status: StatusUp, Message: msg, Samples: samples}
+	return Result{Status: StatusUp, Message: msg, Samples: samples, Neighbors: neighbors}
 }
 
 // clients conta chi è collegato al dispositivo: client wireless (vecchio
@@ -130,15 +144,37 @@ func (r *RouterOS) clients(ctx context.Context, p store.ProbeSpec) []Sample {
 		}
 		return n, true
 	}
-	wl, anyWL := 0, false
+	var regs []map[string]string
+	anyWL := false
 	for _, path := range []string{"/interface/wireless/registration-table", "/interface/wifi/registration-table", "/interface/wifiwave2/registration-table"} {
-		if n, ok := count(path+"?.proplist=interface", nil); ok {
-			wl += n
+		var rows []map[string]string
+		if err := r.get(ctx, p, path+"?.proplist=interface,signal-strength,signal,tx-ccq,tx-rate,rx-rate", &rows); err == nil {
+			regs = append(regs, rows...)
 			anyWL = true
 		}
 	}
 	if anyWL {
-		out = append(out, Sample{"wireless.clients", float64(wl)})
+		out = append(out, Sample{"wireless.clients", float64(len(regs))})
+	}
+	// Un solo collegato: è un ponte (PtP) o una stazione, conta la qualità del link.
+	if len(regs) == 1 {
+		g := regs[0]
+		sig := g["signal-strength"]
+		if sig == "" {
+			sig = g["signal"]
+		}
+		if v, ok := leadingNum(sig); ok {
+			out = append(out, Sample{"wireless.signal_dbm", v})
+		}
+		if v, ok := num(g["tx-ccq"]); ok {
+			out = append(out, Sample{"wireless.ccq_pct", v})
+		}
+		if v, ok := rateBps(g["tx-rate"]); ok {
+			out = append(out, Sample{"wireless.tx_rate_bps", v})
+		}
+		if v, ok := rateBps(g["rx-rate"]); ok {
+			out = append(out, Sample{"wireless.rx_rate_bps", v})
+		}
 	}
 	if n, ok := count("/ppp/active?.proplist=name", nil); ok {
 		out = append(out, Sample{"ppp.active", float64(n)})
@@ -147,6 +183,34 @@ func (r *RouterOS) clients(ctx context.Context, p store.ProbeSpec) []Sample {
 		out = append(out, Sample{"dhcp.leases", float64(n)})
 	}
 	return out
+}
+
+// leadingNum legge il numero iniziale, es. "-61@6Mbps" -> -61.
+func leadingNum(s string) (float64, bool) {
+	s = strings.TrimSpace(s)
+	end := 0
+	for end < len(s) && (s[end] == '-' || s[end] == '.' || (s[end] >= '0' && s[end] <= '9')) {
+		end++
+	}
+	return num(s[:end])
+}
+
+// rateBps legge una velocità RouterOS, es. "866.6Mbps-80MHz/2S/SGI" o "54Mbps".
+func rateBps(s string) (float64, bool) {
+	v, ok := leadingNum(s)
+	if !ok {
+		return 0, false
+	}
+	rest := strings.ToLower(strings.TrimLeft(strings.TrimSpace(s), "-.0123456789"))
+	switch {
+	case strings.HasPrefix(rest, "gbps"):
+		return v * 1e9, true
+	case strings.HasPrefix(rest, "mbps"):
+		return v * 1e6, true
+	case strings.HasPrefix(rest, "kbps"):
+		return v * 1e3, true
+	}
+	return v, true
 }
 
 func num(s string) (float64, bool) {

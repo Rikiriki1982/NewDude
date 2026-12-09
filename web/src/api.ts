@@ -1,6 +1,6 @@
 // Client minimo per l'API del server Go.
 
-export type Status = 'up' | 'down' | 'unknown'
+export type Status = 'up' | 'down' | 'unreachable' | 'unknown'
 
 export interface User { id: number; email: string; role: 'admin' | 'viewer' }
 
@@ -39,7 +39,7 @@ export interface MapNode {
   id: number; kind: NodeKind; device_id: number | null; target_map_id: number | null
   name: string; label: string | null; address: string; device_kind: string; status: Status
   up: number; down: number; total: number; x: number; y: number
-  info?: string; metrics?: Metrics; maps?: MapRef[]
+  info?: string; metrics?: Metrics; maps?: MapRef[]; health?: Health
 }
 export interface MapLink {
   id: number; node_a: number; node_b: number; kind: string | null
@@ -56,14 +56,31 @@ export interface NetMap { id: number; name: string; nodes: MapNode[]; links: Map
 
 export interface MapRef { id: number; name: string }
 export type Metrics = Partial<Record<'cpu.load_pct' | 'mem.used_pct' | 'uptime_s' | 'temperature_c' | 'wireless.signal_dbm'
-  | 'wireless.clients' | 'ppp.active' | 'dhcp.leases', number>>
+  | 'wireless.clients' | 'ppp.active' | 'dhcp.leases' | 'wireless.ccq_pct' | 'wireless.tx_rate_bps' | 'wireless.rx_rate_bps'
+  | 'wireless.capacity_down_bps' | 'wireless.capacity_up_bps', number>>
+export interface Health {
+  total: number; up: number; down: number; unreachable: number; aps: number; clients: number
+  max_cpu: number | null; max_cpu_name?: string; max_mem: number | null
+}
+export interface Dependency {
+  parent_id: number | null; parent_name: string | null; parent_manual: boolean
+  below: number; below_down: number; path: string[] | null
+}
+export interface DiffLink { a: string; a_id: number; b: string; b_id: number; iface?: string }
+export interface TopologyDiff {
+  devices_with_data: number; devices: number
+  confirmed: DiffLink[]; unconfirmed: DiffLink[]; missing: DiffLink[]
+  unknown: { seen_by: string; seen_by_id: number; iface: string; identity: string; address: string; mac: string; platform: string; board: string }[]
+}
 export interface DevicePreview {
   id: number; name: string; address: string; kind: string; status: Status
   info: string; metrics: Metrics; maps: MapRef[]
+  dependency: Dependency; series: Partial<Record<'cpu.load_pct' | 'mem.used_pct' | 'wireless.clients', [number, number][]>>
 }
 export interface TopoNode {
   id: string; kind: 'device' | 'site' | 'cloud' | 'junction'; device_id?: number; map_id?: number
   name: string; address?: string; device_kind?: string; status: Status; clients?: number | null
+  metrics?: Metrics; health?: Health
 }
 export interface Topology { nodes: TopoNode[]; edges: { a: string; b: string; kind: string | null; hub?: boolean }[] }
 
@@ -109,6 +126,10 @@ export const api = {
   device: (id: number) => call<{ device: Device; probes: Probe[] }>('GET', `/devices/${id}`),
   devicePreview: (id: number) => call<DevicePreview>('GET', `/devices/${id}/preview`),
   topology: () => call<Topology>('GET', '/topology'),
+  topologyDiff: () => call<TopologyDiff>('GET', '/topology/diff'),
+  getRoot: () => call<{ device_id: number; name: string; with_parent: number }>('GET', '/topology/root'),
+  setRoot: (device_id: number) => call<{ device_id: number; name: string; with_parent: number }>('PUT', '/topology/root', { device_id }),
+  setParent: (id: number, parent_id: number | null, auto = false) => call<void>('PUT', `/devices/${id}/parent`, { parent_id, auto }),
   createDevice: (d: Record<string, unknown>) => call<{ id: number }>('POST', '/devices', d),
   importDevices: (d: Record<string, unknown>) => call<ImportReply>('POST', '/devices/import', d),
   updateDevice: (id: number, d: Record<string, unknown>) => call<void>('PUT', `/devices/${id}`, d),
@@ -179,7 +200,7 @@ export const api = {
 
 export const kindLabel: Record<string, string> = { mikrotik: 'MikroTik', generic: 'Generico', uisp: 'Ubiquiti (UISP)' }
 
-export const statusLabel: Record<Status, string> = { up: 'Attivo', down: 'Giù', unknown: 'Sconosciuto' }
+export const statusLabel: Record<Status, string> = { up: 'Attivo', down: 'Giù', unreachable: 'Irraggiungibile', unknown: 'Sconosciuto' }
 
 export function formatBps(v: number | null | undefined): string {
   if (v == null) return '–'

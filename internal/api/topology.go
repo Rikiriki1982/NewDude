@@ -12,7 +12,8 @@ import (
 
 // previewMetrics sono i valori mostrati nell'anteprima di un dispositivo.
 var previewMetrics = []string{"cpu.load_pct", "mem.used_pct", "uptime_s", "temperature_c",
-	"wireless.signal_dbm", "wireless.clients", "ppp.active", "dhcp.leases"}
+	"wireless.signal_dbm", "wireless.clients", "ppp.active", "dhcp.leases",
+	"wireless.ccq_pct", "wireless.tx_rate_bps", "wireless.rx_rate_bps", "wireless.capacity_down_bps", "wireless.capacity_up_bps"}
 
 type mapRef struct {
 	ID   int64  `json:"id"`
@@ -161,6 +162,9 @@ type devicePreview struct {
 	Info    string             `json:"info"`
 	Metrics map[string]float64 `json:"metrics"`
 	Maps    []mapRef           `json:"maps"`
+	Dep     parentInfo         `json:"dependency"`
+	// Ultime 2 ore, a intervalli di 2 minuti: cpu.load_pct, mem.used_pct, wireless.clients.
+	Series map[string][][2]float64 `json:"series"`
 }
 
 // GET /api/devices/{id}/preview
@@ -195,6 +199,14 @@ func (s *Server) previewDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.Metrics, p.Info, p.Maps = m[id], info[id], maps[id]
+	if p.Dep, err = s.parentOf(ctx, id); err != nil {
+		s.internal(w, err)
+		return
+	}
+	if p.Series, err = s.sparkSeries(ctx, id); err != nil {
+		s.internal(w, err)
+		return
+	}
 	if p.Metrics == nil {
 		p.Metrics = map[string]float64{}
 	}
@@ -202,6 +214,104 @@ func (s *Server) previewDevice(w http.ResponseWriter, r *http.Request) {
 		p.Maps = []mapRef{}
 	}
 	reply(w, p)
+}
+
+func (s *Server) sparkSeries(ctx context.Context, id int64) (map[string][][2]float64, error) {
+	rows, err := s.st.Pool.Query(ctx, `SELECT m.name, floor(extract(epoch FROM m.time)/120)*120, avg(m.value)
+		FROM metrics m JOIN probes p ON p.id=m.probe_id
+		WHERE p.device_id=$1 AND m.name = ANY($2) AND m.time > now() - interval '2 hours'
+		GROUP BY 1, 2 ORDER BY 1, 2`, id, []string{"cpu.load_pct", "mem.used_pct", "wireless.clients"})
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][][2]float64{}
+	for rows.Next() {
+		var n string
+		var t, v float64
+		if err := rows.Scan(&n, &t, &v); err != nil {
+			return nil, err
+		}
+		out[n] = append(out[n], [2]float64{t, v})
+	}
+	return out, rows.Err()
+}
+
+// health riassume lo stato di una mappa (sede): dispositivi, AP, client e
+// il carico peggiore.
+type health struct {
+	Total       int      `json:"total"`
+	Up          int      `json:"up"`
+	Down        int      `json:"down"`
+	Unreachable int      `json:"unreachable"`
+	APs         int      `json:"aps"`
+	Clients     int      `json:"clients"`
+	MaxCPU      *float64 `json:"max_cpu"`
+	MaxCPUName  string   `json:"max_cpu_name,omitempty"`
+	MaxMem      *float64 `json:"max_mem"`
+}
+
+// mapHealth calcola il riepilogo per ognuna delle mappe indicate.
+func (s *Server) mapHealth(ctx context.Context, mapIDs []int64) (map[int64]*health, error) {
+	out := map[int64]*health{}
+	if len(mapIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.st.Pool.Query(ctx, `WITH st(id,status) AS (`+deviceStatusSQL+`)
+		SELECT DISTINCT n.map_id, d.id, d.name, COALESCE(st.status,'unknown')
+		FROM map_nodes n JOIN devices d ON d.id=n.device_id LEFT JOIN st ON st.id=d.id
+		WHERE n.map_id = ANY($1)`, mapIDs)
+	if err != nil {
+		return nil, err
+	}
+	type dv struct {
+		mapID, id int64
+		name, st  string
+	}
+	var all []dv
+	var ids []int64
+	for rows.Next() {
+		var x dv
+		if err := rows.Scan(&x.mapID, &x.id, &x.name, &x.st); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		all = append(all, x)
+		ids = append(ids, x.id)
+	}
+	rows.Close()
+	m, err := s.deviceMetrics(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, x := range all {
+		h := out[x.mapID]
+		if h == nil {
+			h = &health{}
+			out[x.mapID] = h
+		}
+		h.Total++
+		switch x.st {
+		case "up":
+			h.Up++
+		case "down":
+			h.Down++
+		case "unreachable":
+			h.Unreachable++
+		}
+		mm := m[x.id]
+		if c, ok := mm["wireless.clients"]; ok && c != 1 { // 1 = stazione o ponte, non un AP
+			h.APs++
+			h.Clients += int(c)
+		}
+		if v, ok := mm["cpu.load_pct"]; ok && (h.MaxCPU == nil || v > *h.MaxCPU) {
+			h.MaxCPU, h.MaxCPUName = &v, x.name
+		}
+		if v, ok := mm["mem.used_pct"]; ok && (h.MaxMem == nil || v > *h.MaxMem) {
+			h.MaxMem = &v
+		}
+	}
+	return out, nil
 }
 
 // Grafo dell'intera rete, unendo tutte le mappe.
@@ -224,6 +334,8 @@ type topoNode struct {
 	DevKind  string `json:"device_kind,omitempty"`
 	Status   string `json:"status"`
 	Clients  *int   `json:"clients,omitempty"`
+	Metrics  map[string]float64 `json:"metrics,omitempty"`
+	Health   *health            `json:"health,omitempty"` // solo siti
 }
 
 type topoEdge struct {
@@ -252,7 +364,16 @@ type rawNode struct {
 
 // GET /api/topology
 func (s *Server) topology(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	nodes, edges, err := s.buildTopology(r.Context())
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	reply(w, map[string]any{"nodes": nodes, "edges": edges})
+}
+
+// buildTopology costruisce il grafo di tutta la rete.
+func (s *Server) buildTopology(ctx context.Context) ([]*topoNode, []topoEdge, error) {
 	nodes := map[string]*topoNode{}
 
 	// Dispositivi con stato e client collegati.
@@ -264,8 +385,7 @@ func (s *Server) topology(w http.ResponseWriter, r *http.Request) {
 		        WHERE p.device_id=d.id AND p.enabled AND p.kind IN ('routeros','uisp'))
 		FROM devices d LEFT JOIN st ON st.id=d.id`)
 	if err != nil {
-		s.internal(w, err)
-		return
+		return nil, nil, err
 	}
 	devs := map[int64]*topoNode{}
 	for rows.Next() {
@@ -273,8 +393,7 @@ func (s *Server) topology(w http.ResponseWriter, r *http.Request) {
 		n := &topoNode{Kind: "device"}
 		if err := rows.Scan(&id, &n.Name, &n.Address, &n.DevKind, &n.Status, &n.Clients); err != nil {
 			rows.Close()
-			s.internal(w, err)
-			return
+			return nil, nil, err
 		}
 		n.DeviceID = &id
 		n.ID = "d" + strconv.FormatInt(id, 10)
@@ -285,16 +404,14 @@ func (s *Server) topology(w http.ResponseWriter, r *http.Request) {
 	rows, err = s.st.Pool.Query(ctx, `SELECT n.id, n.map_id, n.kind, n.device_id, n.target_map_id, COALESCE(n.label,''), m.name, COALESCE(tm.name,'')
 		FROM map_nodes n JOIN maps m ON m.id=n.map_id LEFT JOIN maps tm ON tm.id=n.target_map_id`)
 	if err != nil {
-		s.internal(w, err)
-		return
+		return nil, nil, err
 	}
 	raw := map[int64]*rawNode{}
 	for rows.Next() {
 		n := &rawNode{}
 		if err := rows.Scan(&n.id, &n.mapID, &n.kind, &n.device, &n.target, &n.label, &n.mapName, &n.targetName); err != nil {
 			rows.Close()
-			s.internal(w, err)
-			return
+			return nil, nil, err
 		}
 		raw[n.id] = n
 	}
@@ -307,15 +424,13 @@ func (s *Server) topology(w http.ResponseWriter, r *http.Request) {
 	var links []rawLink
 	rows, err = s.st.Pool.Query(ctx, `SELECT node_a, node_b, kind FROM map_links`)
 	if err != nil {
-		s.internal(w, err)
-		return
+		return nil, nil, err
 	}
 	for rows.Next() {
 		var l rawLink
 		if err := rows.Scan(&l.a, &l.b, &l.kind); err != nil {
 			rows.Close()
-			s.internal(w, err)
-			return
+			return nil, nil, err
 		}
 		links = append(links, l)
 	}
@@ -512,6 +627,42 @@ func (s *Server) topology(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Metriche dei dispositivi (qualità dei ponti) e riepilogo dei siti.
+	var devIDs []int64
+	for id := range devs {
+		devIDs = append(devIDs, id)
+	}
+	metrics, err := s.deviceMetrics(ctx, devIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+	for id, d := range devs {
+		d.Metrics = metrics[id]
+	}
+	var siteIDs []int64
+	for _, n := range nodes {
+		if n.Kind == "site" {
+			siteIDs = append(siteIDs, *n.MapID)
+		}
+	}
+	hs, err := s.mapHealth(ctx, siteIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, n := range nodes {
+		if n.Kind == "site" {
+			n.Health = hs[*n.MapID]
+			if h := n.Health; h != nil {
+				n.Status = "unknown"
+				if h.Down > 0 {
+					n.Status = "down"
+				} else if h.Total > 0 && h.Up == h.Total {
+					n.Status = "up"
+				}
+			}
+		}
+	}
+
 	// Anche i dispositivi che non sono su nessuna mappa, così si possono cercare.
 	for _, d := range devs {
 		if nodes[d.ID] == nil {
@@ -537,7 +688,7 @@ func (s *Server) topology(w http.ResponseWriter, r *http.Request) {
 		}
 		return outE[i].B < outE[j].B
 	})
-	reply(w, map[string]any{"nodes": outN, "edges": outE})
+	return outN, outE, nil
 }
 
 type edgeKey struct{ a, b string }

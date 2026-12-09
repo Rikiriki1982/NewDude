@@ -5,9 +5,11 @@ import {
   type Edge, type Node, type NodeProps,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
-import { api, type Status, type Topology, type TopoNode } from '../api'
+import { Link } from 'react-router-dom'
+import { api, type Status, type Topology, type TopologyDiff, type TopoNode } from '../api'
 import { useLive } from '../live'
-import { ContextMenu, deviceMenu, RemotePreview, type MenuItem } from '../preview'
+import { useIsAdmin } from '../App'
+import { ContextMenu, deviceMenu, HealthLine, linkQuality, PreviewCard, RemotePreview, type MenuItem } from '../preview'
 
 // Percorso: tutta la rete (tutte le mappe unite) disposta ad albero a partire
 // da un dispositivo o da un sito. Serve a seguire l'instradamento: da
@@ -34,7 +36,7 @@ function PathNodeView({ data }: NodeProps<PNode>) {
     return <div className={`map-node map-cloud ${cls}`}>{handles}<div className="map-node-name">{t.name}</div>{more}</div>
   }
   if (t.kind === 'site') {
-    return <div className={`map-node map-submap ${cls}`}>{handles}<div className="map-node-name">{t.name}</div>{more}</div>
+    return <div className={`map-node map-submap ${data.status} ${cls}`}>{handles}<div className="map-node-name">{t.name}</div><HealthLine h={t.health} />{more}</div>
   }
   return (
     <div className={`map-node ${data.status} ${cls}`}>
@@ -44,7 +46,7 @@ function PathNodeView({ data }: NodeProps<PNode>) {
         <div className="map-node-name">{t.name}</div>
         <div className="map-node-addr">{t.address}</div>
       </div>
-      {t.clients != null && <span className="client-badge" title={`${t.clients} client collegati`}>{t.clients}</span>}
+      {t.clients != null && t.clients > 1 && <span className="client-badge" title={`${t.clients} client collegati`}>{t.clients}</span>}
       {more}
     </div>
   )
@@ -69,15 +71,24 @@ function PathView() {
   const { status } = useLive()
   const [topo, setTopo] = useState<Topology | null>(null)
   const [error, setError] = useState('')
-  const [depth, setDepth] = useState(3)
+  const isAdmin = useIsAdmin()
+  const [depth, setDepth] = useState(() => Number(params.get('liv')) || 3)
+  const [gateway, setGateway] = useState<string>('')
+  const [diff, setDiff] = useState<TopologyDiff | null>(null)
+  const [showDiff, setShowDiff] = useState(false)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
-  const [hover, setHover] = useState<{ id: number; x: number; y: number } | null>(null)
+  const [hover, setHover] = useState<{ t: TopoNode; x: number; y: number } | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null)
   const [query, setQuery] = useState('')
   const [toQuery, setToQuery] = useState('')
   const closeMenu = useCallback(() => setMenu(null), [])
 
-  useEffect(() => { api.topology().then(setTopo).catch(e => setError(e.message)) }, [])
+  const reload = useCallback(() => {
+    api.topology().then(setTopo).catch(e => setError(e.message))
+    api.getRoot().then(r => setGateway(r.device_id ? `d${r.device_id}` : '')).catch(() => {})
+  }, [])
+  useEffect(reload, [reload])
+  useEffect(() => { if (showDiff && !diff) api.topologyDiff().then(setDiff).catch(e => setError(e.message)) }, [showDiff, diff])
 
   const byId = useMemo(() => new Map((topo?.nodes ?? []).map(n => [n.id, n])), [topo])
   const adj = useMemo(() => {
@@ -91,17 +102,19 @@ function PathView() {
     return a
   }, [topo])
 
-  // Punto di partenza: quello dell'indirizzo, altrimenti il sito più collegato.
+  // Punto di partenza: quello dell'indirizzo, poi il gateway principale,
+  // altrimenti il sito più collegato.
   const rootId = useMemo(() => {
     const p = params.get('da')
     if (p && byId.has(p)) return p
+    if (gateway && byId.has(gateway)) return gateway
     let best = '', deg = -1
     for (const n of topo?.nodes ?? []) {
       const d = adj.get(n.id)?.length ?? 0
       if (n.kind === 'site' && d > deg) { best = n.id; deg = d }
     }
     return best
-  }, [params, byId, adj, topo])
+  }, [params, byId, adj, topo, gateway])
   const targetId = params.get('a') ?? ''
 
   useEffect(() => { setExpanded(new Set()) }, [rootId])
@@ -188,12 +201,15 @@ function PathView() {
       const sa = byId.get(s), ta = byId.get(t)
       const stS = sa?.device_id != null ? (status[sa.device_id] ?? sa.status) : 'unknown'
       const stT = ta?.device_id != null ? (status[ta.device_id] ?? ta.status) : 'unknown'
-      const st = stS === 'down' || stT === 'down' ? 'down' : stS === 'up' && stT === 'up' ? 'up' : 'unknown'
+      const st = stS === 'down' || stT === 'down' ? 'down' : stS === 'unreachable' || stT === 'unreachable' ? 'unreachable'
+        : stS === 'up' && stT === 'up' ? 'up' : 'unknown'
+      const q = linkQuality(sa?.metrics?.['wireless.signal_dbm'] != null || sa?.metrics?.['wireless.capacity_down_bps'] != null ? sa?.metrics : ta?.metrics)
+      const isRadio = (e.kind && wirelessKinds.has(e.kind)) || q != null
       const onPath = path.has(e.a) && path.has(e.b) && tree
       es.push({
         id: `${e.a}-${e.b}`, source: s, target: t,
         className: `link ${st}${e.kind && wirelessKinds.has(e.kind) ? ' wireless' : ''}${tree ? '' : ' extra'}${e.hub ? ' hub' : ''}${onPath ? ' on-path' : ''}`,
-        label: e.kind && tree ? e.kind : undefined,
+        label: tree && (e.kind || q) ? [e.kind, isRadio ? q : null].filter(Boolean).join(' · ') : undefined,
         labelBgPadding: [5, 2] as [number, number], labelBgBorderRadius: 4,
       })
     }
@@ -224,7 +240,8 @@ function PathView() {
     const t = n.data.t
     let items: MenuItem[] = []
     if (t.kind === 'device' && t.device_id != null) {
-      items = deviceMenu({ deviceId: t.device_id, name: t.name, address: t.address, kind: t.device_kind })
+      items = deviceMenu({ deviceId: t.device_id, name: t.name, address: t.address, kind: t.device_kind,
+        clients: t.metrics?.['wireless.clients'], isAdmin, onSetRoot: () => { reload(); setRoot(t.id) } })
         .filter(i => !(typeof i === 'object' && 'to' in i && i.to?.startsWith('/percorso')))
     } else if (t.kind === 'site' && t.map_id != null) {
       items = [{ title: t.name }, { label: 'Apri la mappa', to: `/mappa/${t.map_id}` }]
@@ -263,6 +280,9 @@ function PathView() {
           {stats.shown} dispositivi mostrati{stats.down > 0 && <>, <span className="error">{stats.down} giù</span></>} · {stats.reach} elementi raggiungibili
           {target && !bfs.level.has(targetId) && <span className="error"> · {target.name} non è collegato a questo punto di partenza</span>}
         </span>}
+        <button className="secondary" onClick={() => setShowDiff(s => !s)}>Mappa e rete reale</button>
+        {gateway && byId.get(gateway) && <span className="muted small">Gateway principale: <b>{byId.get(gateway)!.name}</b></span>}
+        {!gateway && isAdmin && <span className="muted small">Nessun gateway principale: tasto destro su un dispositivo → "Imposta come gateway principale"</span>}
         {error && <span className="error small">{error}</span>}
       </div>
       <div className="crumbs">
@@ -282,7 +302,7 @@ function PathView() {
             else if (n.data.t.kind !== 'junction') setRoot(n.id)
           }}
           onNodeContextMenu={openMenu}
-          onNodeMouseEnter={(e, n) => !menu && n.data.t.device_id != null && setHover({ id: n.data.t.device_id, x: e.clientX, y: e.clientY })}
+          onNodeMouseEnter={(e, n) => !menu && n.data.t.kind !== 'junction' && setHover({ t: n.data.t, x: e.clientX, y: e.clientY })}
           onNodeMouseLeave={() => setHover(null)}
           onMoveStart={() => setHover(null)}
           onPaneClick={() => setMenu(null)}
@@ -292,10 +312,47 @@ function PathView() {
           <Controls showInteractive={false} />
           <MiniMap pannable zoomable bgColor="#161c24" maskColor="rgba(15,20,25,0.6)" nodeColor={n => `var(--${(n.data as PNodeData).status})`} />
         </ReactFlow>
-        {hover && <RemotePreview deviceId={hover.id} x={hover.x} y={hover.y} />}
+        {hover && hover.t.device_id != null && <RemotePreview deviceId={hover.t.device_id} x={hover.x} y={hover.y} />}
+        {hover && hover.t.kind === 'site' && <PreviewCard d={{ name: hover.t.name, status: hover.t.status, health: hover.t.health }} x={hover.x} y={hover.y}
+          extra={<div className="muted small">Doppio clic per ripartire da qui, tasto destro per aprire la mappa</div>} />}
+        {showDiff && <DiffPanel diff={diff} onClose={() => setShowDiff(false)} />}
         {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={closeMenu} />}
         {!topo && !error && <p className="muted" style={{ padding: 24 }}>Caricamento della rete…</p>}
       </div>
+    </div>
+  )
+}
+
+// Differenze tra le mappe e i vicini visti dagli apparati.
+function DiffPanel({ diff, onClose }: { diff: TopologyDiff | null; onClose: () => void }) {
+  const list = (title: string, help: string, rows: { a: string; a_id: number; b: string; b_id: number; iface?: string }[]) => (
+    <details open={rows.length > 0 && rows.length < 40}>
+      <summary><b>{rows.length}</b> {title}</summary>
+      <p className="muted small">{help}</p>
+      {rows.length > 0 && <table><tbody>{rows.slice(0, 300).map((r, i) => (
+        <tr key={i}><td><Link to={`/dispositivi/${r.a_id}`}>{r.a}</Link></td><td className="muted">{r.iface}</td><td><Link to={`/dispositivi/${r.b_id}`}>{r.b}</Link></td></tr>
+      ))}</tbody></table>}
+    </details>
+  )
+  return (
+    <div className="diff-panel card stack">
+      <div className="row"><h3 style={{ margin: 0 }}>Mappa e rete reale</h3><span className="grow" style={{ flex: 1 }} /><button className="secondary" onClick={onClose}>Chiudi</button></div>
+      {!diff ? <p className="muted">Confronto in corso…</p> : <>
+        <p className="muted small">
+          Confronto tra i collegamenti delle mappe e i vicini (MNDP/LLDP/CDP) che gli apparati MikroTik dichiarano via API.
+          Dati disponibili da <b>{diff.devices_with_data}</b> dispositivi su {diff.devices}: per gli altri servono utente API e raggiungibilità.
+        </p>
+        {list('collegamenti confermati', 'Sulla mappa e visti dagli apparati.', diff.confirmed)}
+        {list('sulla mappa ma non visti', 'Disegnati sulla mappa, ma l\'apparato non vede l\'altro come vicino: collegamento cambiato, o passa da uno switch non gestito.', diff.unconfirmed)}
+        {list('in rete ma non sulla mappa', 'I due apparati si vedono come vicini ma sulla mappa non sono collegati.', diff.missing)}
+        <details>
+          <summary><b>{diff.unknown.length}</b> vicini sconosciuti a NewDude</summary>
+          <p className="muted small">Apparati visti in rete che non sono tra i dispositivi: forse da aggiungere.</p>
+          <table><tbody>{diff.unknown.slice(0, 300).map((u, i) => (
+            <tr key={i}><td>{u.identity || u.mac}</td><td className="mono">{u.address}</td><td className="muted">{u.board || u.platform}</td><td className="muted">da {u.seen_by} ({u.iface})</td></tr>
+          ))}</tbody></table>
+        </details>
+      </>}
     </div>
   )
 }

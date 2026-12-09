@@ -28,6 +28,7 @@ type mapNode struct {
 	Info    string             `json:"info,omitempty"`
 	Metrics map[string]float64 `json:"metrics,omitempty"`
 	Maps    []mapRef           `json:"maps,omitempty"`
+	Health  *health            `json:"health,omitempty"` // sottomappe: riepilogo della sede
 }
 
 type mapLink struct {
@@ -168,6 +169,22 @@ func (s *Server) getMap(w http.ResponseWriter, r *http.Request) {
 	for i := range nodes {
 		if d := nodes[i].DeviceID; d != nil {
 			nodes[i].Metrics, nodes[i].Info, nodes[i].Maps = metrics[*d], info[*d], dmaps[*d]
+		}
+	}
+	var targets []int64
+	for _, n := range nodes {
+		if n.TargetMapID != nil {
+			targets = append(targets, *n.TargetMapID)
+		}
+	}
+	hs, err := s.mapHealth(r.Context(), targets)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	for i := range nodes {
+		if t := nodes[i].TargetMapID; t != nil {
+			nodes[i].Health = hs[*t]
 		}
 	}
 	parents, trail, err := s.mapTrail(r.Context(), id)
