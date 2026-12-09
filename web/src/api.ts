@@ -20,7 +20,7 @@ export interface Integration {
   id: number; kind: 'uisp'; name: string; url: string; insecure_tls: boolean; has_token: boolean
   enabled: boolean; last_sync: string | null; last_error: string | null; devices: number
 }
-export interface SyncReply { id?: number; sync: { total: number; added: number; updated: number }; error?: string }
+export interface SyncReply { id?: number; sync: { total: number; added: number; updated: number; maps?: number; links?: number }; error?: string }
 export interface ImportRow {
   line: number; name: string; address: string; kind: string; api_user: string
   has_pass: boolean; has_snmp: boolean; result: 'nuovo' | 'creato' | 'duplicato' | 'errore'; error?: string; id?: number

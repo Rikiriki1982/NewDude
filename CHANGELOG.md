@@ -2,6 +2,7 @@
 
 ## Novità
 - Importazione di più dispositivi da file CSV o da elenco incollato (Dispositivi → Importa CSV), con anteprima, salto degli indirizzi già presenti e credenziali API/SNMP comuni. Accetta il CSV di Excel con punto e virgola.
+- Mappe automatiche da UISP: una mappa per sito con ogni AP e i client agganciati in cerchio, collegati AP → client. Si aggiornano a ogni sincronizzazione (un client che cambia AP si sposta) senza toccare le posizioni spostate a mano.
 
 ## Correzioni
 - Al primo avvio server e poller potevano applicare le migrazioni del database nello stesso momento e il poller si fermava con un errore. Ora le migrazioni sono protette da un lock.

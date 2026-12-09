@@ -31,6 +31,8 @@ type SyncResult struct {
 	Total   int `json:"total"`
 	Added   int `json:"added"`
 	Updated int `json:"updated"`
+	Maps    int `json:"maps"`  // mappe AP -> client generate o aggiornate
+	Links   int `json:"links"` // collegamenti AP -> client
 }
 
 // Sync importa i dispositivi da UISP: crea quelli nuovi con una sonda "uisp"
@@ -61,6 +63,7 @@ func upsert(ctx context.Context, st *store.Store, id int64, devs []Device) (Sync
 		return res, err
 	}
 	defer tx.Rollback(ctx)
+	ids := map[string]int64{} // id UISP -> id NewDude
 	for _, d := range devs {
 		ext := d.Identification.ID
 		if ext == "" {
@@ -83,6 +86,7 @@ func upsert(ctx context.Context, st *store.Store, id int64, devs []Device) (Sync
 		if err != nil {
 			return res, fmt.Errorf("dispositivo %s: %w", d.Name(), err)
 		}
+		ids[ext] = devID
 		if inserted {
 			res.Added++
 			if _, err := tx.Exec(ctx, `INSERT INTO probes(device_id,kind,interval_s,timeout_ms) VALUES($1,'uisp',60,5000)`, devID); err != nil {
@@ -91,6 +95,9 @@ func upsert(ctx context.Context, st *store.Store, id int64, devs []Device) (Sync
 		} else {
 			res.Updated++
 		}
+	}
+	if res.Maps, res.Links, err = buildMaps(ctx, tx, id, devs, ids); err != nil {
+		return res, fmt.Errorf("mappe UISP: %w", err)
 	}
 	return res, tx.Commit(ctx)
 }

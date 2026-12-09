@@ -265,8 +265,8 @@ function Integrations() {
   const load = () => api.integrations().then(setItems).catch(e => setError(e.message))
   useEffect(() => { load() }, [])
 
-  const describe = (r: { sync: { total: number; added: number }; error?: string }) =>
-    r.error ? `Errore: ${r.error}` : `${r.sync.total} dispositivi in UISP, ${r.sync.added} nuovi importati`
+  const describe = (r: { sync: { total: number; added: number; maps?: number; links?: number }; error?: string }) =>
+    r.error ? `Errore: ${r.error}` : `${r.sync.total} dispositivi in UISP, ${r.sync.added} nuovi importati` + (r.sync.maps ? `; ${r.sync.maps} mappe AP → client con ${r.sync.links} collegamenti` : "")
 
   const sync = async (i: Integration) => {
     setResults(x => ({ ...x, [i.id]: 'Sincronizzazione…' }))
@@ -320,7 +320,7 @@ function Integrations() {
 
 function IntegrationForm({ item, describe, onDone }: {
   item?: Integration
-  describe: (r: { sync: { total: number; added: number }; error?: string }) => string
+  describe: (r: { sync: { total: number; added: number; maps?: number; links?: number }; error?: string }) => string
   onDone: (msg?: string) => void
 }) {
   const [f, setF] = useState({ name: item?.name ?? 'UISP', url: item?.url ?? 'https://', token: '', insecure_tls: item?.insecure_tls ?? false, enabled: item?.enabled ?? true })
