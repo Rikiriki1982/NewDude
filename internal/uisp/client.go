@@ -30,17 +30,55 @@ type Device struct {
 		Type            string `json:"type"`
 		Role            string `json:"role"`
 		Site            *struct {
+			ID   string `json:"id"`
 			Name string `json:"name"`
 		} `json:"site"`
 	} `json:"identification"`
 	Overview struct {
-		Status      string   `json:"status"`
-		CPU         *float64 `json:"cpu"`
-		RAM         *float64 `json:"ram"`
-		Uptime      *float64 `json:"uptime"`
-		Signal      *float64 `json:"signal"`
-		Temperature *float64 `json:"temperature"`
+		Status       string   `json:"status"`
+		CPU          *float64 `json:"cpu"`
+		RAM          *float64 `json:"ram"`
+		Uptime       *float64 `json:"uptime"`
+		Signal       *float64 `json:"signal"`
+		Temperature  *float64 `json:"temperature"`
+		WirelessMode string   `json:"wirelessMode"`
+		Stations     *float64 `json:"stationsCount"` // client agganciati (solo AP)
+		CapDown      *float64 `json:"downlinkCapacity"` // capacità del link radio, bit/s
+		CapUp        *float64 `json:"uplinkCapacity"`
 	} `json:"overview"`
+	Attributes struct {
+		SSID     string `json:"ssid"`
+		APDevice *struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"apDevice"`
+	} `json:"attributes"`
+}
+
+// IsAP dice se il dispositivo è un access point (anche lato AP di un ponte).
+func (d Device) IsAP() bool { return strings.HasPrefix(d.Overview.WirelessMode, "ap") }
+
+// APID è l'id UISP dell'AP a cui il dispositivo è agganciato, se è un client.
+func (d Device) APID() string {
+	if d.Attributes.APDevice == nil || d.Attributes.APDevice.ID == d.Identification.ID {
+		return ""
+	}
+	return d.Attributes.APDevice.ID
+}
+
+// SiteKey e SiteName identificano il sito UISP del dispositivo.
+func (d Device) SiteKey() string {
+	if d.Identification.Site == nil {
+		return ""
+	}
+	return d.Identification.Site.ID
+}
+
+func (d Device) SiteName() string {
+	if d.Identification.Site == nil || d.Identification.Site.Name == "" {
+		return "Senza sito"
+	}
+	return d.Identification.Site.Name
 }
 
 // Name restituisce il nome migliore disponibile.

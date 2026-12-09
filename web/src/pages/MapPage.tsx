@@ -1,35 +1,91 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   Background, ConnectionMode, Controls, Handle, MiniMap, Position, ReactFlow, ReactFlowProvider,
   useEdgesState, useNodesState, useReactFlow,
   type Connection, type Edge, type Node, type NodeProps,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
-import { api, formatBps, statusLabel, type Device, type MapLink, type NetMap, type Status } from '../api'
+import { api, formatBps, type Device, type MapLink, type MapNode, type NetMap, type NodeKind, type Status } from '../api'
+import { clientCount, ContextMenu, deviceMenu, HealthLine, PreviewCard, RemotePreview, type MenuItem } from '../preview'
 import { useLive } from '../live'
 import { useIsAdmin } from '../App'
 
-type DeviceNodeData = { name: string; address: string; status: Status; deviceId: number }
-type DeviceNode = Node<DeviceNodeData, 'device'>
+type DeviceNodeData = {
+  kind: NodeKind; name: string; address: string; status: Status
+  deviceId: number | null; targetMapId: number | null; up: number; down: number; total: number
+  src: MapNode
+}
+type DeviceNode = Node<DeviceNodeData, NodeKind>
+
+function Handles() {
+  return <>
+    <Handle type="source" id="t" position={Position.Top} />
+    <Handle type="source" id="b" position={Position.Bottom} />
+    <Handle type="source" id="l" position={Position.Left} />
+    <Handle type="source" id="r" position={Position.Right} />
+  </>
+}
 
 function DeviceNodeView({ data, selected }: NodeProps<DeviceNode>) {
   return (
-    <div className={`map-node ${data.status} ${selected ? 'selected' : ''}`} title={statusLabel[data.status]}>
-      <Handle type="source" id="t" position={Position.Top} />
+    <div className={`map-node ${data.status} ${selected ? 'selected' : ''}`}>
+      <Handles />
       <span className={`dot ${data.status}`} />
       <div>
         <div className="map-node-name">{data.name}</div>
         <div className="map-node-addr">{data.address}</div>
       </div>
-      <Handle type="source" id="b" position={Position.Bottom} />
-      <Handle type="source" id="l" position={Position.Left} />
-      <Handle type="source" id="r" position={Position.Right} />
+      <ClientBadge node={data.src} />
     </div>
   )
 }
 
-const nodeTypes = { device: DeviceNodeView }
+function ClientBadge({ node }: { node: MapNode }) {
+  const c = clientCount(node.metrics)
+  if (!c) return null
+  return <span className="client-badge" title={` `}>{c.n}</span>
+}
+
+// Rimando a un'altra mappa: mostra lo stato dei suoi dispositivi, doppio clic per aprirla.
+function SubmapNodeView({ data, selected }: NodeProps<DeviceNode>) {
+  return (
+    <div className={`map-node map-submap ${data.status} ${selected ? 'selected' : ''}`}>
+      <Handles />
+      <div className="map-node-name">{data.name}</div>
+      <div className="counts">
+        {data.total === 0 ? 'nessun dispositivo' : <>
+          <span className="dot up" /> {data.up}{data.down > 0 && <> · <span className="dot down" /> {data.down} giù</>}
+          {(data.src.health?.unreachable ?? 0) > 0 && <> · <span className="dot unreachable" /> {data.src.health!.unreachable}</>} / {data.total}
+          {(data.src.health?.aps ?? 0) > 0 && <> · {data.src.health!.aps} AP, {data.src.health!.clients} client</>}
+        </>}
+      </div>
+    </div>
+  )
+}
+
+function CloudNodeView({ data, selected }: NodeProps<DeviceNode>) {
+  return (
+    <div className={`map-node map-cloud ${selected ? 'selected' : ''}`}>
+      <Handles />
+      <div className="map-node-name">{data.name}</div>
+    </div>
+  )
+}
+
+function LabelNodeView({ data, selected }: NodeProps<DeviceNode>) {
+  return (
+    <div className={`map-node map-label ${data.name ? '' : 'dot-only'} ${selected ? 'selected' : ''}`}>
+      <Handles />
+      {data.name}
+    </div>
+  )
+}
+
+const nodeTypes = { device: DeviceNodeView, submap: SubmapNodeView, cloud: CloudNodeView, label: LabelNodeView }
+
+// Tipi di collegamento disegnati tratteggiati (radio).
+const wirelessKinds = new Set(['point to point', 'wireless'])
 
 export default function MapPage() {
   return (
@@ -52,6 +108,10 @@ function MapEditor() {
   const [nodes, setNodes, onNodesChange] = useNodesState<DeviceNode>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const [selectedLink, setSelectedLink] = useState<MapLink | null>(null)
+  const [hover, setHover] = useState<{ node: MapNode; x: number; y: number } | null>(null)
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null)
+  const closeMenu = useCallback(() => setMenu(null), [])
+  const fitted = useRef<number | null>(null)
   const [error, setError] = useState('')
 
   const mapId = id ? Number(id) : null
@@ -77,6 +137,15 @@ function MapEditor() {
 
   // Le posizioni arrivano dal server solo al caricamento; durante il
   // trascinamento comanda React Flow.
+  // Cambiando mappa: via anteprima e menu, e si inquadra la nuova mappa.
+  useEffect(() => { setHover(null); setMenu(null); setSelectedLink(null) }, [mapId])
+  useEffect(() => {
+    if (!map || fitted.current === map.id) return
+    fitted.current = map.id
+    const t = window.setTimeout(() => flow.fitView({ padding: 0.1 }), 60)
+    return () => window.clearTimeout(t)
+  }, [map, flow])
+
   useEffect(() => {
     if (!map) return
     setNodes(prev => {
@@ -84,10 +153,13 @@ function MapEditor() {
       return map.nodes.map(n => {
         const o = old.get(String(n.id))
         return {
-          id: String(n.id), type: 'device',
+          id: String(n.id), type: n.kind,
           position: o ? o.position : { x: n.x, y: n.y },
           selected: o?.selected,
-          data: { name: n.name, address: n.address, status: n.status, deviceId: n.device_id },
+          data: {
+            kind: n.kind, name: n.name, address: n.address, status: n.status, deviceId: n.device_id,
+            targetMapId: n.target_map_id, up: n.up, down: n.down, total: n.total, src: n,
+          },
         }
       })
     })
@@ -96,7 +168,7 @@ function MapEditor() {
   // Stato in tempo reale dal WebSocket.
   useEffect(() => {
     setNodes(ns => ns.map(n => {
-      const s = status[n.data.deviceId]
+      const s = n.data.deviceId != null ? status[n.data.deviceId] : undefined
       return s && s !== n.data.status ? { ...n, data: { ...n.data, status: s } } : n
     }))
   }, [status, setNodes])
@@ -107,8 +179,14 @@ function MapEditor() {
   useEffect(() => {
     if (!map) return
     setEdges(map.links.map(l => {
-      const a = nodeStatus.get(String(l.node_a)), b = nodeStatus.get(String(l.node_b))
-      const st = a === 'down' || b === 'down' ? 'down' : a === 'up' && b === 'up' ? 'up' : 'unknown'
+      // Nuvole ed etichette non hanno uno stato: contano solo i dispositivi
+      // (e le sottomappe) alle estremità.
+      const kindOf = (id: number) => map.nodes.find(n => n.id === id)?.kind
+      const ends = [l.node_a, l.node_b]
+        .filter(id => { const k = kindOf(id); return k === 'device' || k === 'submap' })
+        .map(id => nodeStatus.get(String(id)))
+      const st = ends.includes('down') ? 'down' : ends.includes('unreachable') ? 'unreachable'
+        : ends.length > 0 && ends.every(s => s === 'up') ? 'up' : 'unknown'
       const label = l.rx_bps != null || l.tx_bps != null ? `↓ ${formatBps(l.rx_bps)}  ↑ ${formatBps(l.tx_bps)}` : undefined
       // Collega i lati dei due nodi che si guardano.
       const pa = nodePos.get(String(l.node_a)), pb = nodePos.get(String(l.node_b))
@@ -120,7 +198,7 @@ function MapEditor() {
       }
       return {
         id: String(l.id), source: String(l.node_a), target: String(l.node_b), sourceHandle: sh, targetHandle: th,
-        label, className: `link ${st}`, data: { link: l },
+        label, className: `link ${st}${l.kind && wirelessKinds.has(l.kind) ? ' wireless' : ''}`, data: { link: l },
         labelBgPadding: [6, 3] as [number, number], labelBgBorderRadius: 4,
       }
     }))
@@ -147,14 +225,78 @@ function MapEditor() {
     setSelectedLink(null)
   }, [mapId, load])
 
-  const onMapDevices = new Set(map?.nodes.map(n => n.device_id))
+  const onMapDevices = new Set(map?.nodes.map(n => n.device_id).filter(id => id != null))
   const available = devices.filter(d => !onMapDevices.has(d.id))
+  const otherMaps = (maps ?? []).filter(m => m.id !== mapId)
+
+  const center = () => {
+    const el = document.querySelector('.map-canvas')!.getBoundingClientRect()
+    const p = flow.screenToFlowPosition({ x: el.left + el.width / 2, y: el.top + el.height / 2 })
+    return { x: Math.round(p.x), y: Math.round(p.y) }
+  }
 
   const addDevice = (deviceId: number) => {
     if (!mapId) return
-    const el = document.querySelector('.map-canvas')!.getBoundingClientRect()
-    const p = flow.screenToFlowPosition({ x: el.left + el.width / 2, y: el.top + el.height / 2 })
-    api.addNode(mapId, deviceId, Math.round(p.x), Math.round(p.y)).then(load).catch(e => setError(e.message))
+    const p = center()
+    api.addNode(mapId, deviceId, p.x, p.y).then(load).catch(e => setError(e.message))
+  }
+
+  const addElement = (kind: 'submap' | 'cloud' | 'label', target?: number) => {
+    if (!mapId) return
+    let label: string | undefined
+    if (kind !== 'submap') {
+      const v = window.prompt(kind === 'cloud' ? 'Nome della nuvola (es. operatore o rete)' : 'Testo dell\'etichetta')
+      if (v == null || (kind === 'cloud' && !v.trim())) return
+      label = v
+    }
+    api.addElement(mapId, { kind, target_map_id: target, label, ...center() }).then(load).catch(e => setError(e.message))
+  }
+
+  const onNodeDoubleClick = (n: DeviceNode) => {
+    if (n.data.kind === 'device' && n.data.deviceId != null) navigate(`/dispositivi/${n.data.deviceId}`)
+    else if (n.data.kind === 'submap' && n.data.targetMapId != null) navigate(`/mappa/${n.data.targetMapId}`)
+    else if (isAdmin && mapId && (n.data.kind === 'cloud' || n.data.kind === 'label')) {
+      const v = window.prompt('Nuovo testo', n.data.name)
+      if (v == null || (n.data.kind === 'cloud' && !v.trim())) return
+      api.moveNode(mapId, Number(n.id), Math.round(n.position.x), Math.round(n.position.y), v).then(load).catch(e => setError(e.message))
+    }
+  }
+
+  const openMenu = (e: React.MouseEvent, n: DeviceNode) => {
+    e.preventDefault()
+    setHover(null)
+    const src = n.data.src
+    let items: MenuItem[] = []
+    if (src.kind === 'device' && src.device_id != null) {
+      items = deviceMenu({ deviceId: src.device_id, name: src.name, address: src.address, kind: src.device_kind, maps: src.maps,
+        currentMap: mapId ?? undefined, clients: src.metrics?.['wireless.clients'], isAdmin })
+    } else if (src.kind === 'submap' && src.target_map_id != null) {
+      items = [{ title: src.name }, { label: 'Apri la mappa', to: `/mappa/${src.target_map_id}` },
+        { label: 'Percorso da qui', to: `/percorso?da=m${src.target_map_id}` }]
+    } else if (isAdmin && (src.kind === 'cloud' || src.kind === 'label')) {
+      items = [{ label: 'Modifica il testo', onClick: () => onNodeDoubleClick(n) }]
+    }
+    if (isAdmin && mapId) {
+      if (items.length > 0) items.push('sep')
+      items.push({ label: 'Togli dalla mappa', danger: true, onClick: () => { if (window.confirm(`Togliere ${src.name || 'questo elemento'} dalla mappa?`)) onNodesDelete([n]) } })
+    }
+    if (items.length > 0) setMenu({ x: e.clientX, y: e.clientY, items })
+  }
+
+  const hoverCard = () => {
+    if (!hover) return null
+    const n = hover.node
+    if (n.kind === 'device') {
+      return <RemotePreview deviceId={n.device_id!} x={hover.x} y={hover.y}
+        initial={{ name: n.name, address: n.address, status: n.status, info: n.info, metrics: n.metrics, maps: n.maps }}
+        extra={<div className="muted small">Tasto destro per entrare nel dispositivo</div>} />
+    }
+    if (n.kind === 'submap') {
+      return <PreviewCard d={{ name: n.name, status: n.status }} x={hover.x} y={hover.y}
+        extra={<div className="small">{n.health ? <HealthLine h={n.health} /> : <>{n.total} dispositivi: {n.up} su{n.down > 0 ? `, ${n.down} giù` : ''}</>}
+          <div className="muted">Doppio clic per entrare nella mappa</div></div>} />
+    }
+    return null
   }
 
   const createMap = () => {
@@ -185,18 +327,42 @@ function MapEditor() {
             {available.map(d => <option key={d.id} value={d.id}>{d.name} ({d.address})</option>)}
           </select>
         )}
-        {isAdmin && <span className="muted small">Trascina per spostare, collega i punti per creare un collegamento, Canc per rimuovere.</span>}
+        {isAdmin && otherMaps.length > 0 && (
+          <select value="" onChange={e => e.target.value && addElement('submap', Number(e.target.value))} aria-label="Aggiungi sottomappa">
+            <option value="">+ Sottomappa…</option>
+            {otherMaps.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+          </select>
+        )}
+        {isAdmin && <button className="secondary" onClick={() => addElement('cloud')}>+ Nuvola</button>}
+        {isAdmin && <button className="secondary" onClick={() => addElement('label')}>+ Etichetta</button>}
+        {isAdmin && <span className="muted small">Trascina per spostare, collega i punti per creare un collegamento, Canc per rimuovere. Doppio clic su una sottomappa per aprirla.</span>}
         {error && <span className="error small" role="alert" onClick={() => setError('')}>{error}</span>}
       </div>
+      {map && (
+        <nav className="crumbs" aria-label="Livelli">
+          {map.trail.map(t => <span key={t.id}><Link to={`/mappa/${t.id}`}>{t.name}</Link> ›</span>)}
+          <b>{map.name}</b>
+          {map.parents.length > 1 && <span className="muted small">
+            · sta anche sotto {map.parents.filter(p => !map.trail.some(t => t.id === p.id)).map((p, i) => <span key={p.id}>{i > 0 && ', '}<Link to={`/mappa/${p.id}`}>{p.name}</Link></span>)}
+          </span>}
+          <span className="grow" />
+          <Link className="small" to={`/percorso?da=m${map.id}`}>Vista percorso da questa mappa</Link>
+        </nav>
+      )}
       <div className="map-canvas">
         <ReactFlow
           nodes={nodes} edges={edges} nodeTypes={nodeTypes}
           onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
           onConnect={onConnect} onNodeDragStop={onNodeDragStop}
           onNodesDelete={onNodesDelete} onEdgesDelete={onEdgesDelete}
-          onNodeDoubleClick={(_, n) => navigate(`/dispositivi/${n.data.deviceId}`)}
+          onNodeDoubleClick={(_, n) => onNodeDoubleClick(n)}
+          onNodeContextMenu={openMenu}
+          onNodeMouseEnter={(e, n) => !menu && setHover({ node: n.data.src, x: e.clientX, y: e.clientY })}
+          onNodeMouseLeave={() => setHover(null)}
+          onNodeDragStart={() => setHover(null)}
+          onMoveStart={() => setHover(null)}
           onEdgeClick={(_, e) => setSelectedLink((e.data as { link: MapLink }).link)}
-          onPaneClick={() => setSelectedLink(null)}
+          onPaneClick={() => { setSelectedLink(null); setMenu(null) }}
           nodesDraggable={isAdmin} nodesConnectable={isAdmin}
           deleteKeyCode={isAdmin ? ['Delete', 'Backspace'] : null}
           connectionMode={ConnectionMode.Loose}
@@ -206,6 +372,8 @@ function MapEditor() {
           <Controls />
           <MiniMap pannable zoomable bgColor="#161c24" maskColor="rgba(15,20,25,0.6)" nodeColor={n => `var(--${(n.data as DeviceNodeData).status})`} />
         </ReactFlow>
+        {hoverCard()}
+        {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={closeMenu} />}
         {selectedLink && map && isAdmin && (
           <LinkPanel map={map} link={selectedLink} onClose={() => setSelectedLink(null)} onSaved={() => { setSelectedLink(null); load() }} />
         )}
@@ -221,7 +389,7 @@ function LinkPanel({ map, link, onClose, onSaved }: { map: NetMap; link: MapLink
   const [error, setError] = useState('')
 
   useEffect(() => {
-    const devIds = map.nodes.filter(n => n.id === link.node_a || n.id === link.node_b).map(n => n.device_id)
+    const devIds = map.nodes.filter(n => (n.id === link.node_a || n.id === link.node_b) && n.device_id != null).map(n => n.device_id as number)
     Promise.all(devIds.map(async id => {
       const { device, probes } = await api.device(id)
       return Promise.all(probes.filter(p => p.kind === 'routeros' || p.kind === 'snmp').map(async p => {
@@ -245,7 +413,7 @@ function LinkPanel({ map, link, onClose, onSaved }: { map: NetMap; link: MapLink
 
   return (
     <div className="side-panel card">
-      <h3>Collegamento</h3>
+      <h3>Collegamento{link.kind && <span className="muted small"> · {link.kind}</span>}</h3>
       <label>Traffico da
         <select value={choice} onChange={e => setChoice(e.target.value)}>
           <option value="">Nessuno</option>

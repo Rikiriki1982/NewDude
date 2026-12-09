@@ -1,6 +1,6 @@
 // Client minimo per l'API del server Go.
 
-export type Status = 'up' | 'down' | 'unknown'
+export type Status = 'up' | 'down' | 'unreachable' | 'unknown'
 
 export interface User { id: number; email: string; role: 'admin' | 'viewer' }
 
@@ -20,7 +20,12 @@ export interface Integration {
   id: number; kind: 'uisp'; name: string; url: string; insecure_tls: boolean; has_token: boolean
   enabled: boolean; last_sync: string | null; last_error: string | null; devices: number
 }
-export interface SyncReply { id?: number; sync: { total: number; added: number; updated: number }; error?: string }
+export interface SyncReply { id?: number; sync: { total: number; added: number; updated: number; maps?: number; links?: number }; error?: string }
+export interface ImportRow {
+  line: number; name: string; address: string; kind: string; api_user: string
+  has_pass: boolean; has_snmp: boolean; result: 'nuovo' | 'creato' | 'duplicato' | 'errore'; error?: string; id?: number
+}
+export interface ImportReply { rows: ImportRow[]; counts: Record<string, number>; dry_run: boolean }
 export interface UserRow extends User { created_at: string }
 
 export interface Probe {
@@ -29,9 +34,56 @@ export interface Probe {
   checked_at: string | null; changed_at: string | null
 }
 
-export interface MapNode { id: number; device_id: number; name: string; address: string; status: Status; x: number; y: number }
-export interface MapLink { id: number; node_a: number; node_b: number; probe_id: number | null; iface: string | null; rx_bps: number | null; tx_bps: number | null }
-export interface NetMap { id: number; name: string; nodes: MapNode[]; links: MapLink[] }
+export type NodeKind = 'device' | 'submap' | 'cloud' | 'label'
+export interface MapNode {
+  id: number; kind: NodeKind; device_id: number | null; target_map_id: number | null
+  name: string; label: string | null; address: string; device_kind: string; status: Status
+  up: number; down: number; total: number; x: number; y: number
+  info?: string; metrics?: Metrics; maps?: MapRef[]; health?: Health
+}
+export interface MapLink {
+  id: number; node_a: number; node_b: number; kind: string | null
+  probe_id: number | null; iface: string | null; rx_bps: number | null; tx_bps: number | null
+}
+
+export interface DudeDevRow { name: string; address: string; kind: string; result: string; existing?: string; map?: string }
+export interface DudeMapRow { name: string; imported: boolean; devices: number; submaps: number; clouds: number; labels: number; links: number }
+export interface DudePlan {
+  token: string; devices: DudeDevRow[]; maps: DudeMapRow[]
+  counts: Record<string, number>; skipped: Record<string, number>
+}
+export interface NetMap { id: number; name: string; nodes: MapNode[]; links: MapLink[]; parents: MapRef[]; trail: MapRef[] }
+
+export interface MapRef { id: number; name: string }
+export type Metrics = Partial<Record<'cpu.load_pct' | 'mem.used_pct' | 'uptime_s' | 'temperature_c' | 'wireless.signal_dbm'
+  | 'wireless.clients' | 'ppp.active' | 'dhcp.leases' | 'wireless.ccq_pct' | 'wireless.tx_rate_bps' | 'wireless.rx_rate_bps'
+  | 'wireless.capacity_down_bps' | 'wireless.capacity_up_bps', number>>
+export interface Health {
+  total: number; up: number; down: number; unreachable: number; aps: number; clients: number
+  max_cpu: number | null; max_cpu_name?: string; max_mem: number | null
+}
+export interface Dependency {
+  parent_id: number | null; parent_name: string | null; parent_manual: boolean
+  below: number; below_down: number; path: string[] | null
+}
+export interface DiffLink { a: string; a_id: number; b: string; b_id: number; iface?: string }
+export interface SpofItem { device_id: number; name: string; address: string; status: Status; devices: number; clients: number }
+export interface TopologyDiff {
+  devices_with_data: number; devices: number
+  confirmed: DiffLink[]; unconfirmed: DiffLink[]; missing: DiffLink[]
+  unknown: { seen_by: string; seen_by_id: number; iface: string; identity: string; address: string; mac: string; platform: string; board: string }[]
+}
+export interface DevicePreview {
+  id: number; name: string; address: string; kind: string; status: Status
+  info: string; metrics: Metrics; maps: MapRef[]
+  dependency: Dependency; series: Partial<Record<'cpu.load_pct' | 'mem.used_pct' | 'wireless.clients', [number, number][]>>
+}
+export interface TopoNode {
+  id: string; kind: 'device' | 'site' | 'cloud' | 'junction'; device_id?: number; map_id?: number
+  name: string; address?: string; device_kind?: string; status: Status; clients?: number | null
+  metrics?: Metrics; health?: Health
+}
+export interface Topology { nodes: TopoNode[]; edges: { a: string; b: string; kind: string | null; hub?: boolean }[] }
 
 export interface NetEvent {
   id: number; device_id: number; device_name: string; probe_kind: string
@@ -73,7 +125,15 @@ export const api = {
 
   devices: () => call<Device[]>('GET', '/devices'),
   device: (id: number) => call<{ device: Device; probes: Probe[] }>('GET', `/devices/${id}`),
+  devicePreview: (id: number) => call<DevicePreview>('GET', `/devices/${id}/preview`),
+  topology: () => call<Topology>('GET', '/topology'),
+  topologyDiff: () => call<TopologyDiff>('GET', '/topology/diff'),
+  topologySpof: () => call<{ root: number; items: SpofItem[] }>('GET', '/topology/spof'),
+  getRoot: () => call<{ device_id: number; name: string; with_parent: number }>('GET', '/topology/root'),
+  setRoot: (device_id: number) => call<{ device_id: number; name: string; with_parent: number }>('PUT', '/topology/root', { device_id }),
+  setParent: (id: number, parent_id: number | null, auto = false) => call<void>('PUT', `/devices/${id}/parent`, { parent_id, auto }),
   createDevice: (d: Record<string, unknown>) => call<{ id: number }>('POST', '/devices', d),
+  importDevices: (d: Record<string, unknown>) => call<ImportReply>('POST', '/devices/import', d),
   updateDevice: (id: number, d: Record<string, unknown>) => call<void>('PUT', `/devices/${id}`, d),
   deleteDevice: (id: number) => call<void>('DELETE', `/devices/${id}`),
   createProbe: (deviceId: number, p: Record<string, unknown>) => call<{ id: number }>('POST', `/devices/${deviceId}/probes`, p),
@@ -114,15 +174,35 @@ export const api = {
   createMap: (name: string) => call<{ id: number }>('POST', '/maps', { name }),
   deleteMap: (id: number) => call<void>('DELETE', `/maps/${id}`),
   addNode: (map: number, device_id: number, x: number, y: number) => call<{ id: number }>('POST', `/maps/${map}/nodes`, { device_id, x, y }),
-  moveNode: (map: number, node: number, x: number, y: number) => call<void>('PUT', `/maps/${map}/nodes/${node}`, { x, y }),
+  addElement: (map: number, n: { kind: NodeKind; target_map_id?: number; label?: string; x: number; y: number }) =>
+    call<{ id: number }>('POST', `/maps/${map}/nodes`, n),
+  moveNode: (map: number, node: number, x: number, y: number, label?: string) =>
+    call<void>('PUT', `/maps/${map}/nodes/${node}`, { x, y, ...(label !== undefined ? { label } : {}) }),
   deleteNode: (map: number, node: number) => call<void>('DELETE', `/maps/${map}/nodes/${node}`),
   addLink: (map: number, l: { node_a: number; node_b: number; probe_id?: number; iface?: string }) => call<{ id: number }>('POST', `/maps/${map}/links`, l),
   deleteLink: (map: number, link: number) => call<void>('DELETE', `/maps/${map}/links/${link}`),
+
+  // Importazione da The Dude: il file viaggia così com'è, senza JSON.
+  uploadDude: async (file: File): Promise<DudePlan> => {
+    const res = await fetch('/api/import/dude', {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/octet-stream' }, body: file,
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      if (res.status === 401) window.dispatchEvent(new Event('nd:logout'))
+      throw new ApiError(res.status, data.error ?? `Errore ${res.status}`)
+    }
+    return data as DudePlan
+  },
+  applyDude: (token: string, o: { api_user: string; api_pass: string; api_scheme: string; snmp_community: string }) =>
+    call<{ counts: Record<string, number> }>('POST', `/import/dude/${token}`, o),
+  cancelDude: (token: string) => call<void>('DELETE', `/import/dude/${token}`),
 }
 
 export const kindLabel: Record<string, string> = { mikrotik: 'MikroTik', generic: 'Generico', uisp: 'Ubiquiti (UISP)' }
 
-export const statusLabel: Record<Status, string> = { up: 'Attivo', down: 'Giù', unknown: 'Sconosciuto' }
+export const statusLabel: Record<Status, string> = { up: 'Attivo', down: 'Giù', unreachable: 'Irraggiungibile', unknown: 'Sconosciuto' }
 
 export function formatBps(v: number | null | undefined): string {
   if (v == null) return '–'

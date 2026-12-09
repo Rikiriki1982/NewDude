@@ -25,6 +25,8 @@ type Result struct {
 	Status  string
 	Message string
 	Samples []Sample
+	// Vicini visti dal dispositivo (solo RouterOS); nil = non letti.
+	Neighbors []store.Neighbor
 }
 
 // Prober esegue un tipo di sonda.

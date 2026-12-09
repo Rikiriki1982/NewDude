@@ -243,6 +243,13 @@ func (s *Scheduler) writer(states map[int64]string) {
 			for _, smp := range r.res.Samples {
 				ms = append(ms, store.Metric{Time: r.at, ProbeID: r.spec.ID, Name: smp.Name, Value: smp.Value})
 			}
+			if r.res.Neighbors != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				if err := s.store.WriteNeighbors(ctx, r.spec.DeviceID, r.res.Neighbors); err != nil {
+					s.log.Error("scrittura vicini fallita", "device", r.spec.DeviceName, "err", err)
+				}
+				cancel()
+			}
 			old, known := states[r.spec.ID]
 			if !known {
 				old = probe.StatusUnknown

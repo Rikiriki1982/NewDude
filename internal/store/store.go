@@ -2,6 +2,7 @@
 package store
 
 import (
+	"strings"
 	"context"
 	"embed"
 	"fmt"
@@ -42,7 +43,23 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 func (s *Store) Close() { s.Pool.Close() }
 
 // Migrate applica in ordine le migrazioni non ancora eseguite.
+// Server e poller partono insieme: un lock del database fa sì che solo
+// uno dei due applichi le migrazioni, mentre l'altro aspetta.
 func (s *Store) Migrate(ctx context.Context) error {
+	conn, err := s.Pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	const lockID = 7428310 // arbitrario, uguale per tutti i processi di NewDude
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, lockID); err != nil {
+		return err
+	}
+	defer conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, lockID)
+	return s.migrate(ctx)
+}
+
+func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.Pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`); err != nil {
 		return err
 	}
@@ -232,4 +249,31 @@ func (s *Store) UpsertDiscovered(ctx context.Context, d Discovered) error {
 		  interface=EXCLUDED.interface, source=EXCLUDED.source, last_seen=now()`,
 		d.MAC, d.Address, d.Identity, d.Platform, d.Version, d.Board, d.Interface, d.Source)
 	return err
+}
+
+// Neighbor è un vicino visto da un dispositivo (MNDP, LLDP o CDP).
+type Neighbor struct {
+	Iface, MAC, Address, Identity, Platform, Board string
+}
+
+// WriteNeighbors sostituisce i vicini di un dispositivo con quelli appena letti.
+func (s *Store) WriteNeighbors(ctx context.Context, deviceID int64, ns []Neighbor) error {
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `DELETE FROM neighbors WHERE device_id=$1`, deviceID); err != nil {
+		return err
+	}
+	for _, n := range ns {
+		if _, err := tx.Exec(ctx, `INSERT INTO neighbors(device_id,iface,mac,address,identity,platform,board)
+			VALUES($1,$2,$3,NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),NULLIF($7,''))
+			ON CONFLICT (device_id,iface,mac) DO UPDATE SET address=EXCLUDED.address, identity=EXCLUDED.identity,
+			platform=EXCLUDED.platform, board=EXCLUDED.board, seen_at=now()`,
+			deviceID, n.Iface, strings.ToUpper(n.MAC), n.Address, n.Identity, n.Platform, n.Board); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }
