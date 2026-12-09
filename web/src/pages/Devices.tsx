@@ -3,11 +3,13 @@ import { Link, useNavigate } from 'react-router-dom'
 import { api, kindLabel, statusLabel, type Device } from '../api'
 import { useLive } from '../live'
 import { useIsAdmin } from '../App'
+import ImportDevices from './ImportDevices'
 
 export default function Devices() {
   const [devices, setDevices] = useState<Device[] | null>(null)
   const [filter, setFilter] = useState('')
   const [adding, setAdding] = useState(false)
+  const [importing, setImporting] = useState(false)
   const { status } = useLive()
   const isAdmin = useIsAdmin()
 
@@ -25,9 +27,11 @@ export default function Devices() {
       <div className="page-head">
         <h1>Dispositivi</h1>
         <input placeholder="Cerca per nome o indirizzo" value={filter} onChange={e => setFilter(e.target.value)} />
-        {isAdmin && <button onClick={() => setAdding(a => !a)}>{adding ? 'Annulla' : 'Aggiungi dispositivo'}</button>}
+        {isAdmin && <button onClick={() => { setAdding(a => !a); setImporting(false) }}>{adding ? 'Annulla' : 'Aggiungi dispositivo'}</button>}
+        {isAdmin && <button onClick={() => { setImporting(i => !i); setAdding(false) }}>{importing ? 'Chiudi importazione' : 'Importa CSV'}</button>}
       </div>
       {adding && <DeviceForm onDone={() => { setAdding(false); load() }} />}
+      {importing && <ImportDevices onDone={load} />}
       {devices === null ? <p className="muted">Caricamento…</p> : (
         <table>
           <thead><tr><th>Stato</th><th>Nome</th><th>Indirizzo</th><th>Tipo</th><th>Modello</th><th>Versione</th></tr></thead>

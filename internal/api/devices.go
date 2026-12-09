@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"time"
@@ -161,29 +162,42 @@ func (s *Server) createDevice(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, msg)
 		return
 	}
-	pass, err := s.seal(in.APIPass)
-	if err != nil {
-		s.internal(w, err)
-		return
-	}
-	comm, err := s.seal(in.SNMPCommunity)
-	if err != nil {
-		s.internal(w, err)
-		return
-	}
 	tx, err := s.st.Pool.Begin(r.Context())
 	if err != nil {
 		s.internal(w, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	var id int64
-	err = tx.QueryRow(r.Context(), `INSERT INTO devices(name,address,kind,api_user,api_pass,api_scheme,api_port,snmp_community)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-		in.Name, in.Address, in.Kind, in.APIUser, pass, in.APIScheme, in.APIPort, comm).Scan(&id)
+	id, err := s.insertDevice(r.Context(), tx, in)
 	if err != nil {
 		s.internal(w, err)
 		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		s.internal(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusCreated)
+	reply(w, map[string]int64{"id": id})
+}
+
+// insertDevice inserisce un dispositivo già validato e, se richiesto, le sue
+// sonde predefinite: ping, API RouterOS (se c'è l'utente) e SNMP (se c'è la community).
+func (s *Server) insertDevice(ctx context.Context, tx pgx.Tx, in deviceIn) (int64, error) {
+	pass, err := s.seal(in.APIPass)
+	if err != nil {
+		return 0, err
+	}
+	comm, err := s.seal(in.SNMPCommunity)
+	if err != nil {
+		return 0, err
+	}
+	var id int64
+	err = tx.QueryRow(ctx, `INSERT INTO devices(name,address,kind,api_user,api_pass,api_scheme,api_port,snmp_community)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+		in.Name, in.Address, in.Kind, in.APIUser, pass, in.APIScheme, in.APIPort, comm).Scan(&id)
+	if err != nil {
+		return 0, err
 	}
 	if in.DefaultProbes {
 		kinds := []string{"ping"}
@@ -198,18 +212,12 @@ func (s *Server) createDevice(w http.ResponseWriter, r *http.Request) {
 			if k == "ping" {
 				iv = 30
 			}
-			if _, err := tx.Exec(r.Context(), `INSERT INTO probes(device_id,kind,interval_s) VALUES($1,$2,$3)`, id, k, iv); err != nil {
-				s.internal(w, err)
-				return
+			if _, err := tx.Exec(ctx, `INSERT INTO probes(device_id,kind,interval_s) VALUES($1,$2,$3)`, id, k, iv); err != nil {
+				return 0, err
 			}
 		}
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.internal(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusCreated)
-	reply(w, map[string]int64{"id": id})
+	return id, nil
 }
 
 func (s *Server) updateDevice(w http.ResponseWriter, r *http.Request) {

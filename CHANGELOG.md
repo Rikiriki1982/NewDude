@@ -1,3 +1,11 @@
+# NewDude 0.1.1
+
+## Novità
+- Importazione di più dispositivi da file CSV o da elenco incollato (Dispositivi → Importa CSV), con anteprima, salto degli indirizzi già presenti e credenziali API/SNMP comuni. Accetta il CSV di Excel con punto e virgola.
+
+## Correzioni
+- Al primo avvio server e poller potevano applicare le migrazioni del database nello stesso momento e il poller si fermava con un errore. Ora le migrazioni sono protette da un lock.
+
 # NewDude 0.1.0
 
 Prima versione: monitoraggio e mappa di reti MikroTik e Ubiquiti, come web app self-hosted in Docker.

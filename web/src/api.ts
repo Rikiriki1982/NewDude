@@ -21,6 +21,11 @@ export interface Integration {
   enabled: boolean; last_sync: string | null; last_error: string | null; devices: number
 }
 export interface SyncReply { id?: number; sync: { total: number; added: number; updated: number }; error?: string }
+export interface ImportRow {
+  line: number; name: string; address: string; kind: string; api_user: string
+  has_pass: boolean; has_snmp: boolean; result: 'nuovo' | 'creato' | 'duplicato' | 'errore'; error?: string; id?: number
+}
+export interface ImportReply { rows: ImportRow[]; counts: Record<string, number>; dry_run: boolean }
 export interface UserRow extends User { created_at: string }
 
 export interface Probe {
@@ -74,6 +79,7 @@ export const api = {
   devices: () => call<Device[]>('GET', '/devices'),
   device: (id: number) => call<{ device: Device; probes: Probe[] }>('GET', `/devices/${id}`),
   createDevice: (d: Record<string, unknown>) => call<{ id: number }>('POST', '/devices', d),
+  importDevices: (d: Record<string, unknown>) => call<ImportReply>('POST', '/devices/import', d),
   updateDevice: (id: number, d: Record<string, unknown>) => call<void>('PUT', `/devices/${id}`, d),
   deleteDevice: (id: number) => call<void>('DELETE', `/devices/${id}`),
   createProbe: (deviceId: number, p: Record<string, unknown>) => call<{ id: number }>('POST', `/devices/${deviceId}/probes`, p),

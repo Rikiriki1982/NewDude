@@ -55,6 +55,7 @@ func New(st *store.Store, log *slog.Logger, secureCookies bool, static fs.FS) *S
 
 	s.mux.Handle("GET /api/devices", s.auth(false, s.listDevices))
 	s.mux.Handle("POST /api/devices", s.auth(true, s.createDevice))
+	s.mux.Handle("POST /api/devices/import", s.auth(true, s.importDevices))
 	s.mux.Handle("GET /api/devices/{id}", s.auth(false, s.getDevice))
 	s.mux.Handle("PUT /api/devices/{id}", s.auth(true, s.updateDevice))
 	s.mux.Handle("DELETE /api/devices/{id}", s.auth(true, s.deleteDevice))
