@@ -6,7 +6,7 @@ import {
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import { Link } from 'react-router-dom'
-import { api, type Status, type Topology, type TopologyDiff, type TopoNode } from '../api'
+import { api, type SpofItem, type Status, type Topology, type TopologyDiff, type TopoNode } from '../api'
 import { useLive } from '../live'
 import { useIsAdmin } from '../App'
 import { ContextMenu, deviceMenu, HealthLine, linkQuality, PreviewCard, RemotePreview, type MenuItem } from '../preview'
@@ -15,7 +15,7 @@ import { ContextMenu, deviceMenu, HealthLine, linkQuality, PreviewCard, RemotePr
 // da un dispositivo o da un sito. Serve a seguire l'instradamento: da
 // Vigevano, attraverso i ponti, fino a Garlasco e oltre.
 
-type PNodeData = { t: TopoNode; status: Status; hidden: number; root: boolean; onPath: boolean }
+type PNodeData = { t: TopoNode; status: Status; hidden: number; root: boolean; onPath: boolean; isolates?: number }
 type PNode = Node<PNodeData>
 
 const wirelessKinds = new Set(['point to point', 'wireless'])
@@ -46,6 +46,7 @@ function PathNodeView({ data }: NodeProps<PNode>) {
         <div className="map-node-name">{t.name}</div>
         <div className="map-node-addr">{t.address}</div>
       </div>
+      {data.isolates != null && <span className="spof-badge" title={`Punto critico: se cade isola ${data.isolates} dispositivi`}>⚠ {data.isolates}</span>}
       {t.clients != null && t.clients > 1 && <span className="client-badge" title={`${t.clients} client collegati`}>{t.clients}</span>}
       {more}
     </div>
@@ -76,6 +77,8 @@ function PathView() {
   const [gateway, setGateway] = useState<string>('')
   const [diff, setDiff] = useState<TopologyDiff | null>(null)
   const [showDiff, setShowDiff] = useState(false)
+  const [spof, setSpof] = useState<SpofItem[] | null>(null)
+  const [showSpof, setShowSpof] = useState(false)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [hover, setHover] = useState<{ t: TopoNode; x: number; y: number } | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null)
@@ -88,6 +91,8 @@ function PathView() {
     api.getRoot().then(r => setGateway(r.device_id ? `d${r.device_id}` : '')).catch(() => {})
   }, [])
   useEffect(reload, [reload])
+  useEffect(() => { api.topologySpof().then(r => setSpof(r.items)).catch(() => {}) }, [gateway])
+  const spofBy = useMemo(() => new Map((spof ?? []).map(s => [`d${s.device_id}`, s])), [spof])
   useEffect(() => { if (showDiff && !diff) api.topologyDiff().then(setDiff).catch(e => setError(e.message)) }, [showDiff, diff])
 
   const byId = useMemo(() => new Map((topo?.nodes ?? []).map(n => [n.id, n])), [topo])
@@ -188,7 +193,7 @@ function PathView() {
       const hidden = (children.get(id) ?? []).filter(c => !visible.has(c)).length
       ns.push({
         id, type: 'p', position: { x: bfs.level.get(id)! * COL, y: row.get(id)! * ROW },
-        data: { t, status: st, hidden, root: id === rootId, onPath: path.has(id) }, draggable: false,
+        data: { t, status: st, hidden, root: id === rootId, onPath: path.has(id), isolates: spofBy.get(id)?.devices }, draggable: false,
       })
     }
     const es: Edge[] = []
@@ -214,7 +219,7 @@ function PathView() {
       })
     }
     return { nodes: ns, edges: es, stats: { shown: devs, down, reach: bfs.level.size } }
-  }, [bfs, depth, expanded, path, rootId, byId, topo, status])
+  }, [bfs, depth, expanded, path, rootId, byId, topo, status, spofBy])
 
   // Inquadra quando cambia il punto di partenza o la destinazione.
   useEffect(() => {
@@ -281,6 +286,7 @@ function PathView() {
           {target && !bfs.level.has(targetId) && <span className="error"> · {target.name} non è collegato a questo punto di partenza</span>}
         </span>}
         <button className="secondary" onClick={() => setShowDiff(s => !s)}>Mappa e rete reale</button>
+        <button className="secondary" onClick={() => setShowSpof(s => !s)} disabled={!gateway}>Punti critici{spof ? ` (${spof.length})` : ''}</button>
         {gateway && byId.get(gateway) && <span className="muted small">Gateway principale: <b>{byId.get(gateway)!.name}</b></span>}
         {!gateway && isAdmin && <span className="muted small">Nessun gateway principale: tasto destro su un dispositivo → "Imposta come gateway principale"</span>}
         {error && <span className="error small">{error}</span>}
@@ -315,6 +321,7 @@ function PathView() {
         {hover && hover.t.device_id != null && <RemotePreview deviceId={hover.t.device_id} x={hover.x} y={hover.y} />}
         {hover && hover.t.kind === 'site' && <PreviewCard d={{ name: hover.t.name, status: hover.t.status, health: hover.t.health }} x={hover.x} y={hover.y}
           extra={<div className="muted small">Doppio clic per ripartire da qui, tasto destro per aprire la mappa</div>} />}
+        {showSpof && <SpofPanel items={spof} onClose={() => setShowSpof(false)} onPick={id => { setShowSpof(false); setRoot(id) }} />}
         {showDiff && <DiffPanel diff={diff} onClose={() => setShowDiff(false)} />}
         {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={closeMenu} />}
         {!topo && !error && <p className="muted" style={{ padding: 24 }}>Caricamento della rete…</p>}
@@ -353,6 +360,25 @@ function DiffPanel({ diff, onClose }: { diff: TopologyDiff | null; onClose: () =
           ))}</tbody></table>
         </details>
       </>}
+    </div>
+  )
+}
+
+// Punti singoli di guasto: se cadono, isolano dal gateway una parte della rete.
+function SpofPanel({ items, onClose, onPick }: { items: SpofItem[] | null; onClose: () => void; onPick: (id: string) => void }) {
+  return (
+    <div className="diff-panel card stack">
+      <div className="row"><h3 style={{ margin: 0 }}>Punti critici</h3><span style={{ flex: 1 }} /><button className="secondary" onClick={onClose}>Chiudi</button></div>
+      <p className="muted small">Dispositivi senza strada alternativa: se cadono, quelli a valle restano isolati dal gateway principale. Calcolato sui collegamenti delle mappe; clic su un nome per vederne il ramo.</p>
+      {!items ? <p className="muted">Calcolo in corso…</p> : items.length === 0 ? <p className="muted">Nessuno.</p> :
+        <table><thead><tr><th>Dispositivo</th><th>Isola</th><th>Client</th></tr></thead><tbody>
+          {items.slice(0, 200).map(s => (
+            <tr key={s.device_id}>
+              <td><span className={`dot ${s.status}`} /> <a href="#" onClick={e => { e.preventDefault(); onPick(`d${s.device_id}`) }}>{s.name}</a></td>
+              <td><b>{s.devices}</b></td><td>{s.clients || ''}</td>
+            </tr>
+          ))}
+        </tbody></table>}
     </div>
   )
 }

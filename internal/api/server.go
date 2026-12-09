@@ -79,6 +79,7 @@ func New(st *store.Store, log *slog.Logger, secureCookies bool, static fs.FS) *S
 	s.mux.Handle("GET /api/topology", s.auth(false, s.topology))
 	s.mux.Handle("GET /api/topology/root", s.auth(false, s.getRoot))
 	s.mux.Handle("GET /api/topology/diff", s.auth(false, s.topologyDiff))
+	s.mux.Handle("GET /api/topology/spof", s.auth(false, s.topologySpof))
 	s.mux.Handle("PUT /api/topology/root", s.auth(true, s.setRoot))
 	s.mux.Handle("PUT /api/devices/{id}/parent", s.auth(true, s.setParent))
 	s.mux.Handle("GET /api/maps", s.auth(false, s.listMaps))

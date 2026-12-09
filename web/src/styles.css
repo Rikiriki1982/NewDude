@@ -176,3 +176,4 @@ ul.facts { margin: 0; padding-left: 18px; display: flex; flex-direction: column;
 .health .bad { color: var(--down); }
 .diff-panel { position: absolute; top: 12px; right: 12px; width: 420px; max-height: calc(100% - 24px); overflow: auto; z-index: 10; }
 .diff-panel table td, .diff-panel table th { padding: 5px 6px; font-size: 12px; }
+.spof-badge { margin-left: 6px; font-size: 11px; padding: 1px 6px; border-radius: 9px; background: #3a2a0c; color: #f0b429; border: 1px solid #6b5a1e; white-space: nowrap; }

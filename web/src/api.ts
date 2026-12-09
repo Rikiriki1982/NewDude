@@ -67,6 +67,7 @@ export interface Dependency {
   below: number; below_down: number; path: string[] | null
 }
 export interface DiffLink { a: string; a_id: number; b: string; b_id: number; iface?: string }
+export interface SpofItem { device_id: number; name: string; address: string; status: Status; devices: number; clients: number }
 export interface TopologyDiff {
   devices_with_data: number; devices: number
   confirmed: DiffLink[]; unconfirmed: DiffLink[]; missing: DiffLink[]
@@ -127,6 +128,7 @@ export const api = {
   devicePreview: (id: number) => call<DevicePreview>('GET', `/devices/${id}/preview`),
   topology: () => call<Topology>('GET', '/topology'),
   topologyDiff: () => call<TopologyDiff>('GET', '/topology/diff'),
+  topologySpof: () => call<{ root: number; items: SpofItem[] }>('GET', '/topology/spof'),
   getRoot: () => call<{ device_id: number; name: string; with_parent: number }>('GET', '/topology/root'),
   setRoot: (device_id: number) => call<{ device_id: number; name: string; with_parent: number }>('PUT', '/topology/root', { device_id }),
   setParent: (id: number, parent_id: number | null, auto = false) => call<void>('PUT', `/devices/${id}/parent`, { parent_id, auto }),
