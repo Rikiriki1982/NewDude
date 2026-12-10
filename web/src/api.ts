@@ -9,7 +9,13 @@ export interface Device {
   mac: string | null; model: string | null; os_version: string | null
   api_user: string | null; api_scheme: string; api_port: number | null
   has_api_pass: boolean; has_snmp: boolean; status: Status; muted_until: string | null
+  down_since: string | null; archived_at: string | null; maps?: MapRef[] | null
 }
+export interface MapSummary {
+  id: number; name: string; nodes: number; devices: number; up: number; down: number
+  origin: 'manual' | 'dude' | 'uisp'
+}
+export interface DismissedMap { integration_id: number; integration_name: string; key: string; name: string; at: string }
 
 export interface Channel {
   id: number; kind: 'email' | 'telegram'; name: string; enabled: boolean
@@ -39,7 +45,7 @@ export interface MapNode {
   id: number; kind: NodeKind; device_id: number | null; target_map_id: number | null
   name: string; label: string | null; address: string; device_kind: string; status: Status
   up: number; down: number; total: number; x: number; y: number
-  info?: string; metrics?: Metrics; maps?: MapRef[]; health?: Health
+  info?: string; metrics?: Metrics; maps?: MapRef[]; health?: Health; down_since?: string | null
 }
 export interface MapLink {
   id: number; node_a: number; node_b: number; kind: string | null
@@ -75,7 +81,7 @@ export interface TopologyDiff {
 }
 export interface DevicePreview {
   id: number; name: string; address: string; kind: string; status: Status
-  info: string; metrics: Metrics; maps: MapRef[]
+  info: string; metrics: Metrics; maps: MapRef[]; down_since?: string | null
   dependency: Dependency; series: Partial<Record<'cpu.load_pct' | 'mem.used_pct' | 'wireless.clients', [number, number][]>>
 }
 export interface TopoNode {
@@ -124,6 +130,9 @@ export const api = {
   me: () => call<User>('GET', '/me'),
 
   devices: () => call<Device[]>('GET', '/devices'),
+  archivedDevices: () => call<Device[]>('GET', '/devices?archived=1'),
+  bulkDevices: (ids: number[], action: 'archive' | 'restore' | 'delete') =>
+    call<{ changed: number }>('POST', '/devices/bulk', { ids, action }),
   device: (id: number) => call<{ device: Device; probes: Probe[] }>('GET', `/devices/${id}`),
   devicePreview: (id: number) => call<DevicePreview>('GET', `/devices/${id}/preview`),
   topology: () => call<Topology>('GET', '/topology'),
@@ -169,7 +178,10 @@ export const api = {
   deleteUser: (id: number) => call<void>('DELETE', `/users/${id}`),
   changePassword: (old_password: string, new_password: string) => call<void>('PUT', '/me/password', { old_password, new_password }),
 
-  maps: () => call<{ id: number; name: string; nodes: number }[]>('GET', '/maps'),
+  maps: () => call<MapSummary[]>('GET', '/maps'),
+  deleteMaps: (ids: number[]) => call<{ deleted: number }>('POST', '/maps/delete', { ids }),
+  dismissedMaps: () => call<DismissedMap[]>('GET', '/maps/dismissed'),
+  restoreDismissedMap: (integration_id: number, key: string) => call<void>('POST', '/maps/dismissed/restore', { integration_id, key }),
   map: (id: number) => call<NetMap>('GET', `/maps/${id}`),
   createMap: (name: string) => call<{ id: number }>('POST', '/maps', { name }),
   deleteMap: (id: number) => call<void>('DELETE', `/maps/${id}`),
@@ -220,3 +232,20 @@ export function ago(iso: string | null): string {
   if (s < 86400) return `${Math.round(s / 3600)} h fa`
   return new Date(iso).toLocaleString('it-IT')
 }
+
+// Da quanto tempo: "3 min", "5 h 20 min", "2 g 4 h".
+export function since(iso: string | null | undefined): string | null {
+  if (!iso) return null
+  const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000))
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60)
+  if (d > 0) return `${d} g ${h} h`
+  if (h > 0) return `${h} h ${m} min`
+  if (m > 0) return `${m} min`
+  return 'meno di un minuto'
+}
+
+export function fmtDate(iso: string | null | undefined): string {
+  return iso ? new Date(iso).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '–'
+}
+
+export const originLabel: Record<string, string> = { manual: 'Creata a mano', dude: 'Importata da The Dude', uisp: 'Automatica UISP' }

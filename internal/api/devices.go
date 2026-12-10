@@ -24,6 +24,9 @@ type device struct {
 	HasSNMP    bool       `json:"has_snmp"`
 	Status     string     `json:"status"`
 	MutedUntil *time.Time `json:"muted_until"`
+	DownSince  *time.Time `json:"down_since"`  // giù (o irraggiungibile) da quando
+	ArchivedAt *time.Time `json:"archived_at"` // nell'archivio da quando
+	Maps       []mapRef   `json:"maps"`        // mappe in cui compare
 }
 
 type probeOut struct {
@@ -53,6 +56,7 @@ const deviceStatusSQL = `
 	  FROM devices d
 	  LEFT JOIN probes p ON p.device_id=d.id AND p.enabled
 	  LEFT JOIN probe_state s ON s.probe_id=p.id
+	  WHERE d.archived_at IS NULL
 	  GROUP BY d.id),
 	chain(id, anc_down, depth) AS (
 	  SELECT id, false, 0 FROM base WHERE parent_id IS NULL
@@ -65,18 +69,28 @@ const deviceStatusSQL = `
 
 const deviceCols = `d.id,d.name,d.address,d.kind,d.mac,d.model,d.os_version,d.api_user,d.api_scheme,d.api_port,
 	COALESCE(d.api_pass,'')<>'', COALESCE(d.snmp_community,'')<>'', COALESCE(st.status,'unknown'),
-	CASE WHEN d.muted_until > now() THEN d.muted_until END`
+	CASE WHEN d.muted_until > now() THEN d.muted_until END,
+	CASE WHEN st.status IN ('down','unreachable') THEN (`+downSinceSQL+`) END, d.archived_at`
+
+// downSinceSQL: da quando il dispositivo d non risponde, cioè il primo
+// cambio di stato tra le sue sonde attualmente giù.
+const downSinceSQL = `SELECT min(ps.changed_at) FROM probes pp JOIN probe_state ps ON ps.probe_id=pp.id
+	WHERE pp.device_id=d.id AND pp.enabled AND ps.status='down'`
 
 func scanDevice(row pgx.Row) (device, error) {
 	var d device
 	err := row.Scan(&d.ID, &d.Name, &d.Address, &d.Kind, &d.MAC, &d.Model, &d.OSVersion, &d.APIUser, &d.APIScheme, &d.APIPort,
-		&d.HasAPIPass, &d.HasSNMP, &d.Status, &d.MutedUntil)
+		&d.HasAPIPass, &d.HasSNMP, &d.Status, &d.MutedUntil, &d.DownSince, &d.ArchivedAt)
 	return d, err
 }
 
+// listDevices restituisce i dispositivi in uso, oppure con ?archived=1 quelli
+// nell'archivio.
 func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
+	archived := r.URL.Query().Get("archived") == "1"
 	rows, err := s.st.Pool.Query(r.Context(), `WITH st(id,status) AS (`+deviceStatusSQL+`)
-		SELECT `+deviceCols+` FROM devices d LEFT JOIN st ON st.id=d.id ORDER BY d.name`)
+		SELECT `+deviceCols+` FROM devices d LEFT JOIN st ON st.id=d.id
+		WHERE (d.archived_at IS NOT NULL) = $1 ORDER BY d.name`, archived)
 	if err != nil {
 		s.internal(w, err)
 		return
@@ -90,6 +104,19 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out = append(out, d)
+	}
+	rows.Close()
+	ids := make([]int64, len(out))
+	for i, d := range out {
+		ids[i] = d.ID
+	}
+	dm, err := s.deviceMaps(r.Context(), ids)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	for i := range out {
+		out[i].Maps = dm[out[i].ID]
 	}
 	reply(w, out)
 }
@@ -274,7 +301,25 @@ func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := s.st.Pool.Exec(r.Context(), `DELETE FROM devices WHERE id=$1`, id); err != nil {
+	ctx := r.Context()
+	tx, err := s.st.Pool.Begin(ctx)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	// Un dispositivo UISP eliminato non deve tornare alla prossima sincronizzazione.
+	if _, err := tx.Exec(ctx, `INSERT INTO dismissed(integration_id,kind,key,name)
+		SELECT integration_id,'device',external_id,name FROM devices
+		WHERE id=$1 AND integration_id IS NOT NULL AND external_id IS NOT NULL ON CONFLICT DO NOTHING`, id); err != nil {
+		s.internal(w, err)
+		return
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM devices WHERE id=$1`, id); err != nil {
+		s.internal(w, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
 		s.internal(w, err)
 		return
 	}
@@ -438,4 +483,68 @@ func (s *Server) adoptDiscovered(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusCreated)
 	reply(w, map[string]int64{"id": id})
+}
+
+// bulkDevices archivia, ripristina o elimina più dispositivi insieme.
+// Tocca solo i dati di NewDude: i dispositivi veri non ricevono nulla.
+// Un dispositivo di un'integrazione (UISP) eliminato viene ricordato, così la
+// sincronizzazione successiva non lo ricrea.
+func (s *Server) bulkDevices(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		IDs    []int64 `json:"ids"`
+		Action string  `json:"action"` // archive | restore | delete
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if len(in.IDs) == 0 {
+		fail(w, http.StatusBadRequest, "nessun dispositivo scelto")
+		return
+	}
+	ctx := r.Context()
+	tx, err := s.st.Pool.Begin(ctx)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	var n int64
+	switch in.Action {
+	case "archive":
+		tag, err := tx.Exec(ctx, `UPDATE devices SET archived_at=now() WHERE id = ANY($1) AND archived_at IS NULL`, in.IDs)
+		if err != nil {
+			s.internal(w, err)
+			return
+		}
+		n = tag.RowsAffected()
+	case "restore":
+		tag, err := tx.Exec(ctx, `UPDATE devices SET archived_at=NULL WHERE id = ANY($1) AND archived_at IS NOT NULL`, in.IDs)
+		if err != nil {
+			s.internal(w, err)
+			return
+		}
+		n = tag.RowsAffected()
+	case "delete":
+		if _, err := tx.Exec(ctx, `INSERT INTO dismissed(integration_id,kind,key,name)
+			SELECT integration_id,'device',external_id,name FROM devices
+			WHERE id = ANY($1) AND integration_id IS NOT NULL AND external_id IS NOT NULL
+			ON CONFLICT DO NOTHING`, in.IDs); err != nil {
+			s.internal(w, err)
+			return
+		}
+		tag, err := tx.Exec(ctx, `DELETE FROM devices WHERE id = ANY($1)`, in.IDs)
+		if err != nil {
+			s.internal(w, err)
+			return
+		}
+		n = tag.RowsAffected()
+	default:
+		fail(w, http.StatusBadRequest, "azione non valida")
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		s.internal(w, err)
+		return
+	}
+	reply(w, map[string]int64{"changed": n})
 }

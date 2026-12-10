@@ -94,7 +94,21 @@ tr.clickable:hover td { background: var(--panel); }
 .map-node-name { font-weight: 600; font-size: 13px; }
 .map-node-addr { font-size: 11px; color: var(--muted); font-family: ui-monospace, monospace; }
 .map-node .react-flow__handle { width: 8px; height: 8px; background: var(--muted); border: 0; opacity: 0; }
-.map-node:hover .react-flow__handle { opacity: 1; }
+.map-node:hover .react-flow__handle.main { opacity: 1; }
+/* Punti di attacco distribuiti lungo i lati: invisibili, solo per i collegamenti. */
+.map-node .react-flow__handle.slot { opacity: 0 !important; pointer-events: none; width: 1px; height: 1px; }
+.map-node-since { font-size: 11px; color: var(--down); }
+.toolbar .find input { width: 180px; }
+.filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+.filters input[type=search] { min-width: 300px; }
+button.link.danger-link { color: var(--down); }
+.tabs { display: flex; gap: 4px; margin-bottom: 12px; }
+.tabs button { background: var(--panel-2); border: 1px solid var(--line); color: var(--text); font-weight: 500; }
+.tabs button.active { background: var(--accent); color: #0b1220; border-color: var(--accent); font-weight: 600; }
+.bulkbar { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+td.check, th.check { width: 28px; }
+.down-since { color: var(--down); font-size: 12px; }
+tr.ctx-row { cursor: context-menu; }
 .react-flow__edge.link.up path { stroke: var(--up); }
 .react-flow__edge.link.down path { stroke: var(--down); stroke-dasharray: 6 4; }
 .react-flow__edge.link path { stroke-width: 2; }

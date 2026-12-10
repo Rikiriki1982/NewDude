@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // Un nodo della mappa può essere un dispositivo, un rimando a un'altra mappa
@@ -24,6 +25,8 @@ type mapNode struct {
 	Total int     `json:"total"`
 	X     float64 `json:"x"`
 	Y     float64 `json:"y"`
+	// Da quando il dispositivo non risponde (solo se giù o irraggiungibile).
+	DownSince *time.Time `json:"down_since,omitempty"`
 	// Anteprima dei dispositivi: modello, CPU, RAM, client e mappe in cui compaiono.
 	Info    string             `json:"info,omitempty"`
 	Metrics map[string]float64 `json:"metrics,omitempty"`
@@ -44,28 +47,130 @@ type mapLink struct {
 
 var nodeKinds = map[string]bool{"device": true, "submap": true, "cloud": true, "label": true}
 
+// mapSummary è una riga dell'elenco delle mappe, con origine e stato dei
+// dispositivi per poterle cercare e filtrare.
+type mapSummary struct {
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	Nodes   int    `json:"nodes"`
+	Devices int    `json:"devices"`
+	Up      int    `json:"up"`
+	Down    int    `json:"down"`
+	Origin  string `json:"origin"` // manual | dude | uisp
+}
+
 func (s *Server) listMaps(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.st.Pool.Query(r.Context(), `SELECT m.id, m.name, count(n.id) FROM maps m LEFT JOIN map_nodes n ON n.map_id=m.id GROUP BY m.id ORDER BY m.id`)
+	rows, err := s.st.Pool.Query(r.Context(), `WITH st(id,status) AS (`+deviceStatusSQL+`)
+		SELECT m.id, m.name,
+		       count(n.id) FILTER (WHERE n.device_id IS NULL OR st.id IS NOT NULL),
+		       count(st.id),
+		       count(st.id) FILTER (WHERE st.status='up'),
+		       count(st.id) FILTER (WHERE st.status IN ('down','unreachable')),
+		       CASE WHEN m.integration_id IS NOT NULL THEN 'uisp' WHEN m.source='dude' THEN 'dude' ELSE 'manual' END
+		FROM maps m LEFT JOIN map_nodes n ON n.map_id=m.id LEFT JOIN st ON st.id=n.device_id
+		GROUP BY m.id ORDER BY m.id`)
 	if err != nil {
 		s.internal(w, err)
 		return
 	}
 	defer rows.Close()
-	type mp struct {
-		ID    int64  `json:"id"`
-		Name  string `json:"name"`
-		Nodes int    `json:"nodes"`
-	}
-	out := []mp{}
+	out := []mapSummary{}
 	for rows.Next() {
-		var m mp
-		if err := rows.Scan(&m.ID, &m.Name, &m.Nodes); err != nil {
+		var m mapSummary
+		if err := rows.Scan(&m.ID, &m.Name, &m.Nodes, &m.Devices, &m.Up, &m.Down, &m.Origin); err != nil {
 			s.internal(w, err)
 			return
 		}
 		out = append(out, m)
 	}
 	reply(w, out)
+}
+
+// removeMaps elimina le mappe indicate. Solo dati di NewDude: i dispositivi
+// restano, spariscono solo da queste mappe. Le mappe generate da
+// un'integrazione (UISP) vengono ricordate, così la sincronizzazione non le
+// ricrea; si possono ripristinare dall'elenco delle mappe.
+func (s *Server) removeMaps(ctx context.Context, ids []int64) (int64, error) {
+	tx, err := s.st.Pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `INSERT INTO dismissed(integration_id,kind,key,name)
+		SELECT integration_id,'map',external_key,name FROM maps
+		WHERE id = ANY($1) AND integration_id IS NOT NULL AND external_key IS NOT NULL
+		ON CONFLICT DO NOTHING`, ids); err != nil {
+		return 0, err
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM maps WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), tx.Commit(ctx)
+}
+
+func (s *Server) deleteMaps(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		IDs []int64 `json:"ids"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if len(in.IDs) == 0 {
+		fail(w, http.StatusBadRequest, "nessuna mappa scelta")
+		return
+	}
+	n, err := s.removeMaps(r.Context(), in.IDs)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	reply(w, map[string]int64{"deleted": n})
+}
+
+// listDismissedMaps elenca le mappe UISP eliminate a mano.
+func (s *Server) listDismissedMaps(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.st.Pool.Query(r.Context(), `SELECT x.integration_id, i.name, x.key, x.name, x.at
+		FROM dismissed x JOIN integrations i ON i.id=x.integration_id WHERE x.kind='map' ORDER BY x.name`)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	defer rows.Close()
+	type row struct {
+		IntegrationID   int64     `json:"integration_id"`
+		IntegrationName string    `json:"integration_name"`
+		Key             string    `json:"key"`
+		Name            string    `json:"name"`
+		At              time.Time `json:"at"`
+	}
+	out := []row{}
+	for rows.Next() {
+		var x row
+		if err := rows.Scan(&x.IntegrationID, &x.IntegrationName, &x.Key, &x.Name, &x.At); err != nil {
+			s.internal(w, err)
+			return
+		}
+		out = append(out, x)
+	}
+	reply(w, out)
+}
+
+// restoreDismissedMap fa tornare una mappa UISP alla prossima sincronizzazione.
+func (s *Server) restoreDismissedMap(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		IntegrationID int64  `json:"integration_id"`
+		Key           string `json:"key"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if _, err := s.st.Pool.Exec(r.Context(), `DELETE FROM dismissed WHERE integration_id=$1 AND kind='map' AND key=$2`,
+		in.IntegrationID, in.Key); err != nil {
+		s.internal(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) createMap(w http.ResponseWriter, r *http.Request) {
@@ -91,7 +196,7 @@ func (s *Server) deleteMap(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := s.st.Pool.Exec(r.Context(), `DELETE FROM maps WHERE id=$1`, id); err != nil {
+	if _, err := s.removeMaps(r.Context(), []int64{id}); err != nil {
 		s.internal(w, err)
 		return
 	}
@@ -119,11 +224,12 @@ func (s *Server) getMap(w http.ResponseWriter, r *http.Request) {
 		                                           WHEN sub.total > 0 AND sub.up = sub.total THEN 'up'
 		                                           ELSE 'unknown' END
 		                   ELSE 'unknown' END,
-		       COALESCE(sub.up, 0), COALESCE(sub.down, 0), COALESCE(sub.total, 0), n.x, n.y
+		       COALESCE(sub.up, 0), COALESCE(sub.down, 0), COALESCE(sub.total, 0), n.x, n.y,
+		       CASE WHEN st.status IN ('down','unreachable') THEN (`+downSinceSQL+`) END
 		FROM map_nodes n
 		LEFT JOIN devices d ON d.id=n.device_id LEFT JOIN st ON st.id=d.id
 		LEFT JOIN maps tm ON tm.id=n.target_map_id LEFT JOIN sub ON sub.map_id=n.target_map_id
-		WHERE n.map_id=$1 ORDER BY n.id`, id)
+		WHERE n.map_id=$1 AND (n.device_id IS NULL OR d.archived_at IS NULL) ORDER BY n.id`, id)
 	if err != nil {
 		s.internal(w, err)
 		return
@@ -132,7 +238,7 @@ func (s *Server) getMap(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var n mapNode
 		if err := rows.Scan(&n.ID, &n.Kind, &n.DeviceID, &n.TargetMapID, &n.Name, &n.Label, &n.Address, &n.DevKind, &n.Status,
-			&n.Up, &n.Down, &n.Total, &n.X, &n.Y); err != nil {
+			&n.Up, &n.Down, &n.Total, &n.X, &n.Y, &n.DownSince); err != nil {
 			rows.Close()
 			s.internal(w, err)
 			return
@@ -145,6 +251,18 @@ func (s *Server) getMap(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, err)
 		return
 	}
+	// Via i collegamenti verso dispositivi archiviati (nascosti dalla mappa).
+	shown := map[int64]bool{}
+	for _, n := range nodes {
+		shown[n.ID] = true
+	}
+	kept := links[:0]
+	for _, l := range links {
+		if shown[l.NodeA] && shown[l.NodeB] {
+			kept = append(kept, l)
+		}
+	}
+	links = kept
 	var devIDs []int64
 	for _, n := range nodes {
 		if n.DeviceID != nil {

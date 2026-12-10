@@ -132,7 +132,7 @@ func (s *Store) LoadProbes(ctx context.Context) ([]ProbeSpec, error) {
 		       COALESCE(i.config->>'insecure_tls','') = 'true'
 		FROM probes p JOIN devices d ON d.id = p.device_id
 		LEFT JOIN integrations i ON i.id = d.integration_id
-		WHERE p.enabled AND (i.id IS NULL OR i.enabled)`)
+		WHERE p.enabled AND d.archived_at IS NULL AND (i.id IS NULL OR i.enabled)`)
 	if err != nil {
 		return nil, err
 	}

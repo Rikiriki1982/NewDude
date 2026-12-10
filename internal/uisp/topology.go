@@ -87,11 +87,14 @@ type node struct {
 	x, y float64
 }
 
-func buildMaps(ctx context.Context, tx pgx.Tx, integ int64, devs []Device, ids map[string]int64) (maps, links int, err error) {
+func buildMaps(ctx context.Context, tx pgx.Tx, integ int64, devs []Device, ids map[string]int64, gone map[string]bool) (maps, links int, err error) {
 	for _, s := range groupTopology(devs, ids) {
 		key := s.key
 		if key == "" {
 			key = "-"
+		}
+		if gone["map:"+key] { // eliminata a mano in NewDude
+			continue
 		}
 		var mapID int64
 		err = tx.QueryRow(ctx, `

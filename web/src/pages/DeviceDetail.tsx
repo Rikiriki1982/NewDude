@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { ago, api, statusLabel, type Device, type NetEvent, type Probe, type Series } from '../api'
+import { ago, api, fmtDate, since, statusLabel, type Device, type NetEvent, type Probe, type Series } from '../api'
 import { useLive } from '../live'
 import { useIsAdmin } from '../App'
 import Chart from '../components/Chart'
 import { DeviceForm } from './Devices'
+import { accessLinks } from '../preview'
 
 const ranges = [
   { label: '1 ora', s: 3600 }, { label: '24 ore', s: 86400 }, { label: '7 giorni', s: 7 * 86400 }, { label: '30 giorni', s: 30 * 86400 },
@@ -34,7 +35,17 @@ export default function DeviceDetail() {
   if (error) return <p className="error">{error}</p>
   if (!data) return <p className="muted">Caricamento…</p>
   const { device, probes } = data
-  const st = live.status[device.id] ?? device.status
+  const st = device.archived_at ? 'unknown' : live.status[device.id] ?? device.status
+  const access = accessLinks(device.kind, device.address).filter((i): i is { label: string; href: string; hint?: string } => typeof i === 'object' && 'href' in i && !!i.href)
+
+  const archive = async (action: 'archive' | 'restore') => {
+    const msg = action === 'archive'
+      ? `Archiviare ${device.name}? Non verrà più controllato e sparirà da mappe e allarmi. Lo ritrovi in Dispositivi › Archivio.`
+      : `Ripristinare ${device.name}? Tornerà a essere controllato e a comparire nelle sue mappe.`
+    if (!window.confirm(msg)) return
+    await api.bulkDevices([device.id], action)
+    load()
+  }
 
   const remove = async () => {
     if (!window.confirm(`Eliminare ${device.name} e tutto il suo storico?`)) return
@@ -47,6 +58,11 @@ export default function DeviceDetail() {
       <div className="page-head">
         <h1><span className={`dot big ${st}`} /> {device.name}</h1>
         <span className="muted mono">{device.address}</span>
+        {device.down_since && (st === 'down' || st === 'unreachable') &&
+          <span className="down-since" title={`dal ${fmtDate(device.down_since)}`}>{statusLabel[st]} da {since(device.down_since)}</span>}
+        {access.map(a => a.href.startsWith('winbox:')
+          ? <a key={a.href} className="small" href={a.href} title={a.hint}>{a.label}</a>
+          : <a key={a.href} className="small" href={a.href} target="_blank" rel="noreferrer">{a.label} ↗</a>)}
         {device.muted_until && <span className="badge muted-badge">Notifiche silenziate fino alle {new Date(device.muted_until).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</span>}
         {isAdmin && <>
           <select value="" aria-label="Silenzia notifiche" onChange={e => { if (e.target.value !== '') api.muteDevice(device.id, Number(e.target.value)).then(load) }}>
@@ -58,9 +74,13 @@ export default function DeviceDetail() {
             <option value="10080">per 7 giorni</option>
           </select>
           {device.kind !== 'uisp' && <button className="secondary" onClick={() => setEditing(e => !e)}>{editing ? 'Annulla' : 'Modifica'}</button>}
+          {device.archived_at
+            ? <button className="secondary" onClick={() => archive('restore')}>Ripristina dall'archivio</button>
+            : <button className="secondary" onClick={() => archive('archive')}>Archivia</button>}
           <button className="danger" onClick={remove}>Elimina</button>
         </>}
       </div>
+      {device.archived_at && <p className="card small">Questo dispositivo è nell'archivio dal {fmtDate(device.archived_at)}: non viene controllato e non compare nelle mappe.</p>}
       {device.kind === 'uisp' && <p className="muted small">Importato da UISP: nome, indirizzo e modello si aggiornano da soli a ogni sincronizzazione.</p>}
       {editing && <DeviceForm device={device} onDone={() => { setEditing(false); load() }} />}
 

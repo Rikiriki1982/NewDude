@@ -63,10 +63,25 @@ func upsert(ctx context.Context, st *store.Store, id int64, devs []Device) (Sync
 		return res, err
 	}
 	defer tx.Rollback(ctx)
+	// Dispositivi e mappe eliminati a mano in NewDude: non si ricreano.
+	gone := map[string]bool{}
+	rows, err := tx.Query(ctx, `SELECT kind || ':' || key FROM dismissed WHERE integration_id=$1`, id)
+	if err != nil {
+		return res, err
+	}
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			rows.Close()
+			return res, err
+		}
+		gone[k] = true
+	}
+	rows.Close()
 	ids := map[string]int64{} // id UISP -> id NewDude
 	for _, d := range devs {
 		ext := d.Identification.ID
-		if ext == "" {
+		if ext == "" || gone["device:"+ext] {
 			continue
 		}
 		addr := d.Address()
@@ -96,7 +111,7 @@ func upsert(ctx context.Context, st *store.Store, id int64, devs []Device) (Sync
 			res.Updated++
 		}
 	}
-	if res.Maps, res.Links, err = buildMaps(ctx, tx, id, devs, ids); err != nil {
+	if res.Maps, res.Links, err = buildMaps(ctx, tx, id, devs, ids, gone); err != nil {
 		return res, fmt.Errorf("mappe UISP: %w", err)
 	}
 	return res, tx.Commit(ctx)

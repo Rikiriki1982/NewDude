@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { api, formatBps, statusLabel, type Dependency, type DevicePreview, type Health, type MapRef, type Metrics, type Status } from './api'
+import { api, formatBps, since, statusLabel, type Dependency, type DevicePreview, type Health, type MapRef, type Metrics, type Status } from './api'
 
 // Anteprima di un dispositivo e menu del tasto destro, usati da mappe e percorso.
 
@@ -32,7 +32,7 @@ function Bar({ label, v }: { label: string; v?: number }) {
 
 export interface PreviewData {
   name: string; address?: string; status: Status; info?: string; metrics?: Metrics; maps?: MapRef[]
-  dependency?: Dependency; series?: DevicePreview['series']; health?: Health
+  down_since?: string | null; dependency?: Dependency; series?: DevicePreview['series']; health?: Health
 }
 
 // Mini-grafico delle ultime 2 ore.
@@ -87,7 +87,7 @@ export function PreviewCard({ d, x, y, extra }: { d: PreviewData; x: number; y: 
       <div className="row" style={{ gap: 8 }}>
         <span className={`dot ${d.status}`} />
         <b>{d.name}</b>
-        <span className="muted small">{statusLabel[d.status]}</span>
+        <span className="muted small">{statusLabel[d.status]}{d.down_since && (d.status === 'down' || d.status === 'unreachable') ? ` da ${since(d.down_since)}` : ''}</span>
       </div>
       {d.address && <div className="mono muted small">{d.address}{d.info ? ` · ${d.info}` : ''}</div>}
       {has ? <>
@@ -132,7 +132,7 @@ export function RemotePreview({ deviceId, x, y, initial, extra }: { deviceId: nu
   return <PreviewCard d={d} x={x} y={y} extra={extra} />
 }
 
-export type MenuItem = { label: string; to?: string; href?: string; onClick?: () => void; danger?: boolean } | 'sep' | { title: string }
+export type MenuItem = { label: string; to?: string; href?: string; onClick?: () => void; danger?: boolean; hint?: string } | 'sep' | { title: string }
 
 export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; items: MenuItem[]; onClose: () => void }) {
   useEffect(() => {
@@ -157,24 +157,42 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
         if (it === 'sep') return <hr key={i} />
         if ('title' in it) return <div key={i} className="ctx-title">{it.title}</div>
         if (it.to) return <Link key={i} role="menuitem" to={it.to} onClick={onClose}>{it.label}</Link>
-        if (it.href) return <a key={i} role="menuitem" href={it.href} target="_blank" rel="noreferrer" onClick={onClose}>{it.label} ↗</a>
+        // winbox:// apre il programma Winbox sul PC (vedi docs/WINBOX.md): niente nuova scheda.
+        if (it.href?.startsWith('winbox:')) return <a key={i} role="menuitem" href={it.href} title={it.hint} onClick={onClose}>{it.label}</a>
+        if (it.href) return <a key={i} role="menuitem" href={it.href} target="_blank" rel="noreferrer" title={it.hint} onClick={onClose}>{it.label} ↗</a>
         return <button key={i} role="menuitem" className={it.danger ? 'danger-item' : ''} onClick={() => { it.onClick?.(); onClose() }}>{it.label}</button>
       })}
     </div>
   )
 }
 
-// Voci per un dispositivo: scheda, interfaccia web, IP, percorso, altre mappe.
+// Modi per entrare in un dispositivo, in base al tipo: Winbox e WebFig per i
+// MikroTik, interfaccia web HTTPS/HTTP per gli altri. Prima la scelta più comune.
+export function accessLinks(kind: string | undefined, address: string): MenuItem[] {
+  const host = address.includes(':') && !address.startsWith('[') ? `[${address}]` : address // IPv6
+  if (kind === 'mikrotik') return [
+    { label: 'Entra con Winbox', href: `winbox://${address}`, hint: 'Apre Winbox su questo PC (serve attivarlo una volta, vedi la guida)' },
+    { label: 'WebFig in HTTPS', href: `https://${host}` },
+    { label: 'WebFig in HTTP', href: `http://${host}` },
+  ]
+  return [
+    { label: 'Interfaccia web HTTPS', href: `https://${host}` },
+    { label: 'Interfaccia web HTTP', href: `http://${host}` },
+  ]
+}
+
+// Voci per un dispositivo: scheda, accesso (Winbox/HTTPS/HTTP), IP, percorso, altre mappe.
 export function deviceMenu(o: {
   deviceId: number; name: string; address?: string; kind?: string; maps?: MapRef[]; currentMap?: number
-  clients?: number; isAdmin?: boolean; onSetRoot?: () => void
+  clients?: number; isAdmin?: boolean; onSetRoot?: () => void; onChanged?: () => void
 }): MenuItem[] {
-  const items: MenuItem[] = [{ title: o.name }, { label: 'Apri la scheda del dispositivo', to: `/dispositivi/${o.deviceId}` }]
+  const items: MenuItem[] = [{ title: o.name }]
   if (o.address) {
-    const web = o.kind === 'uisp' ? `https://${o.address}` : `http://${o.address}`
-    items.push({ label: o.kind === 'mikrotik' ? 'Entra con WebFig' : 'Entra nell\'interfaccia web', href: web })
+    items.push(...accessLinks(o.kind, o.address))
     items.push({ label: `Copia l'IP (${o.address})`, onClick: () => { navigator.clipboard?.writeText(o.address!) } })
+    items.push('sep')
   }
+  items.push({ label: 'Apri la scheda del dispositivo', to: `/dispositivi/${o.deviceId}` })
   if (o.clients != null && o.clients > 1) items.push({ label: `Client collegati (${o.clients})`, to: `/percorso?da=d${o.deviceId}&liv=1` })
   items.push({ label: 'Percorso da qui', to: `/percorso?da=d${o.deviceId}` })
   if (o.isAdmin) items.push({
@@ -182,6 +200,12 @@ export function deviceMenu(o: {
       if (!window.confirm(`Usare ${o.name} come gateway principale? Le dipendenze di tutti i dispositivi verranno ricalcolate a partire da qui.`)) return
       api.setRoot(o.deviceId).then(r => { window.alert(`Gateway principale: ${r.name}. ${r.with_parent} dispositivi hanno ora un padre.`); o.onSetRoot?.() })
         .catch(e => window.alert(e.message))
+    },
+  })
+  if (o.isAdmin) items.push({
+    label: 'Archivia (non più usato)', onClick: () => {
+      if (!window.confirm(`Archiviare ${o.name}? Non verrà più controllato e sparirà dalle mappe. Lo ritrovi in Dispositivi › Archivio, da dove puoi ripristinarlo o eliminarlo.`)) return
+      api.bulkDevices([o.deviceId], 'archive').then(() => o.onChanged?.()).catch(e => window.alert(e.message))
     },
   })
   const others = (o.maps ?? []).filter(m => m.id !== o.currentMap)
