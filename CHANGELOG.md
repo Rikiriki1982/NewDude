@@ -12,6 +12,7 @@
 - Tipi di collegamento (tratte): Fibra, Ponte radio PtP, Ethernet/rame, Wireless AP-client, VPN/tunnel, ognuno con colore, tratto (continuo, tratteggiato, puntinato) e spessore; si modificano e se ne aggiungono altri in Tutte le mappe. Si sceglie cliccando o col tasto destro su un collegamento, oppure in anticipo per i collegamenti nuovi. Se un'estremità è giù il collegamento diventa rosso. I collegamenti già importati dal Dude prendono il tipo dal loro nome (fiber, point to point, ethernet, ...), quelli UISP AP-client sono "Wireless".
 - Nota scritta su un collegamento (es. "5 GHz", "24 fibre"), mostrata sulla mappa.
 - Legenda sulla mappa con i tipi usati e gli stati.
+- Selezione a rettangolo sulla mappa: trascinando sullo sfondo si selezionano più elementi (Ctrl/Shift per aggiungerne), si spostano tutti insieme e si salvano le posizioni di tutti. Barra con il numero di selezionati, tipo dei collegamenti tra loro e "Togli dalla mappa" (con conferma). La vista si sposta col tasto destro o centrale.
 - Punti fissi sulla mappa: pallini con nome facoltativo (pali, armadi, giunzioni) da collegare come gli altri elementi.
 
 # NewDude 0.1.1
