@@ -60,13 +60,15 @@ type Device struct {
 func (d Device) IsAP() bool { return strings.HasPrefix(d.Overview.WirelessMode, "ap") }
 
 // Pending dice se il dispositivo è "in attesa di adozione" in UISP: UISP lo
-// vede ma non lo gestisce, quindi non ne conosce lo stato reale.
+// vede ma non lo gestisce, quindi non ne conosce lo stato reale. Conta solo
+// lo stato: un dispositivo adottato e offline ha "disconnected" (anche con
+// authorized=false) ed è giù, non in attesa di adozione.
 func (d Device) Pending() bool {
 	switch d.Overview.Status {
 	case "unauthorized", "proposed", "discovered":
 		return true
 	}
-	return d.Identification.Authorized != nil && !*d.Identification.Authorized
+	return false
 }
 
 // StatusLabel traduce lo stato UISP in italiano.
