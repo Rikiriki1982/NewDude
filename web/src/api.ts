@@ -49,7 +49,7 @@ export interface Probe {
 export type NodeKind = 'device' | 'submap' | 'cloud' | 'label' | 'point'
 export interface MapNode {
   id: number; kind: NodeKind; device_id: number | null; target_map_id: number | null
-  name: string; label: string | null; address: string; device_kind: string; status: Status
+  name: string; label: string | null; address: string; device_kind: string; model?: string; role?: string; status: Status
   up: number; down: number; total: number; x: number; y: number
   info?: string; metrics?: Metrics; maps?: MapRef[]; health?: Health; down_since?: string | null
 }
@@ -93,7 +93,7 @@ export interface DevicePreview {
 }
 export interface TopoNode {
   id: string; kind: 'device' | 'site' | 'cloud' | 'junction'; device_id?: number; map_id?: number
-  name: string; address?: string; device_kind?: string; status: Status; clients?: number | null
+  name: string; address?: string; device_kind?: string; model?: string; role?: string; status: Status; clients?: number | null
   metrics?: Metrics; health?: Health
 }
 export interface Topology { nodes: TopoNode[]; edges: { a: string; b: string; kind: string | null; hub?: boolean }[] }

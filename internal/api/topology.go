@@ -279,6 +279,8 @@ type topoNode struct {
 	Name     string             `json:"name"`
 	Address  string             `json:"address,omitempty"`
 	DevKind  string             `json:"device_kind,omitempty"`
+	Model    string             `json:"model,omitempty"`
+	Role     string             `json:"role,omitempty"` // ruolo UISP
 	Status   string             `json:"status"`
 	Clients  *int               `json:"clients,omitempty"`
 	Metrics  map[string]float64 `json:"metrics,omitempty"`
@@ -324,7 +326,7 @@ func (s *Server) buildTopology(ctx context.Context) ([]*topoNode, []topoEdge, er
 
 	// Dispositivi con stato e client collegati.
 	rows, _ := s.st.Pool.Query(ctx, `WITH st(id,status) AS (`+deviceStatusSQL+`)
-		SELECT d.id, d.name, d.address, d.kind, COALESCE(st.status,'unknown'),
+		SELECT d.id, d.name, d.address, d.kind, COALESCE(d.model,''), COALESCE(d.uisp->>'role',''), COALESCE(st.status,'unknown'),
 		       (SELECT sum(v.value)::int FROM probes p CROSS JOIN unnest(ARRAY['wireless.clients','ppp.active']) nm
 		        CROSS JOIN LATERAL (SELECT value FROM metrics WHERE probe_id=p.id AND name=nm
 		                            AND time > now() - interval '15 minutes' ORDER BY time DESC LIMIT 1) v
@@ -333,7 +335,7 @@ func (s *Server) buildTopology(ctx context.Context) ([]*topoNode, []topoEdge, er
 	devs := map[int64]*topoNode{}
 	var id int64
 	var d topoNode
-	if _, err := pgx.ForEachRow(rows, []any{&id, &d.Name, &d.Address, &d.DevKind, &d.Status, &d.Clients}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&id, &d.Name, &d.Address, &d.DevKind, &d.Model, &d.Role, &d.Status, &d.Clients}, func() error {
 		n, did := d, id
 		n.Kind, n.DeviceID, n.ID = "device", &did, "d"+strconv.FormatInt(id, 10)
 		devs[id] = &n

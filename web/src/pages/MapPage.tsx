@@ -8,6 +8,7 @@ import {
 import '@xyflow/react/dist/style.css'
 import { api, dashOf, formatBps, lineStyleLabel, since, type Device, type LinkType, type MapSummary, type MapLink, type MapNode, type NetMap, type NodeKind, type Status } from '../api'
 import { clientCount, ContextMenu, deviceMenu, HealthLine, linkStatus, PreviewCard, RemotePreview, wirelessKinds, type MenuItem } from '../preview'
+import { HwIcon, hwOf } from '../hardware'
 import { useLive } from '../live'
 import { useIsAdmin } from '../App'
 
@@ -87,6 +88,7 @@ function DeviceNodeView({ data, selected }: NodeProps<DeviceNode>) {
     <div className={`map-node ${data.status} ${selected ? 'selected' : ''}`}>
       <Handles />
       <span className={`dot ${data.status}`} />
+      <HwIcon hw={hwOf({ ...data.src, kind: data.src.device_kind })} size={16} />
       <div>
         <div className="map-node-name">{data.name}</div>
         <div className="map-node-addr">{data.address}</div>

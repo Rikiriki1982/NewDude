@@ -7,6 +7,7 @@ import {
 import '@xyflow/react/dist/style.css'
 import { Link } from 'react-router-dom'
 import { api, type SpofItem, type Status, type Topology, type TopologyDiff, type TopoNode } from '../api'
+import { HwIcon, hwOf } from '../hardware'
 import { useLive } from '../live'
 import { useIsAdmin } from '../App'
 import { ContextMenu, deviceMenu, HealthLine, linkQuality, linkStatus, PreviewCard, RemotePreview, wirelessKinds, type MenuItem } from '../preview'
@@ -41,6 +42,7 @@ function PathNodeView({ data }: NodeProps<PNode>) {
     <div className={`map-node ${data.status} ${cls}`}>
       {handles}
       <span className={`dot ${data.status}`} />
+      <HwIcon hw={hwOf({ ...t, kind: t.device_kind })} size={16} />
       <div>
         <div className="map-node-name">{t.name}</div>
         <div className="map-node-addr">{t.address}</div>

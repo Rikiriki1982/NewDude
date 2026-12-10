@@ -21,6 +21,8 @@ type mapNode struct {
 	Label       *string `json:"label"`
 	Address     string  `json:"address"`
 	DevKind     string  `json:"device_kind"` // mikrotik, uisp, generic
+	Model       string  `json:"model,omitempty"`
+	Role        string  `json:"role,omitempty"` // ruolo UISP: station, ap, router, ...
 	Status      string  `json:"status"`
 	// Per le sottomappe: dispositivi della mappa di destinazione per stato.
 	Up    int     `json:"up"`
@@ -187,7 +189,7 @@ func (s *Server) getMap(w http.ResponseWriter, r *http.Request) {
 		               count(*) FILTER (WHERE st.status='down') AS down, count(*) AS total
 		        FROM map_nodes n2 JOIN st ON st.id=n2.device_id GROUP BY n2.map_id)
 		SELECT n.id, n.kind, n.device_id, n.target_map_id, COALESCE(d.name, n.label, tm.name, ''), n.label,
-		       COALESCE(d.address, ''), COALESCE(d.kind, ''),
+		       COALESCE(d.address, ''), COALESCE(d.kind, ''), COALESCE(d.model, ''), COALESCE(d.uisp->>'role', ''),
 		       CASE n.kind WHEN 'device' THEN COALESCE(st.status, 'unknown')
 		                   WHEN 'submap' THEN CASE WHEN sub.down > 0 THEN 'down'
 		                                           WHEN sub.total > 0 AND sub.up = sub.total THEN 'up'
@@ -201,7 +203,7 @@ func (s *Server) getMap(w http.ResponseWriter, r *http.Request) {
 		WHERE n.map_id=$1 AND (n.device_id IS NULL OR d.archived_at IS NULL) ORDER BY n.id`, id)
 	nodes := []mapNode{}
 	var n mapNode
-	_, err := pgx.ForEachRow(rows, []any{&n.ID, &n.Kind, &n.DeviceID, &n.TargetMapID, &n.Name, &n.Label, &n.Address, &n.DevKind, &n.Status,
+	_, err := pgx.ForEachRow(rows, []any{&n.ID, &n.Kind, &n.DeviceID, &n.TargetMapID, &n.Name, &n.Label, &n.Address, &n.DevKind, &n.Model, &n.Role, &n.Status,
 		&n.Up, &n.Down, &n.Total, &n.X, &n.Y, &n.DownSince}, func() error { nodes = append(nodes, n); return nil })
 	if s.failed(w, err) {
 		return
