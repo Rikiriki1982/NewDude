@@ -70,7 +70,7 @@ const deviceStatusSQL = `
 const deviceCols = `d.id,d.name,d.address,d.kind,d.mac,d.model,d.os_version,d.api_user,d.api_scheme,d.api_port,
 	COALESCE(d.api_pass,'')<>'', COALESCE(d.snmp_community,'')<>'', COALESCE(st.status,'unknown'),
 	CASE WHEN d.muted_until > now() THEN d.muted_until END,
-	CASE WHEN st.status IN ('down','unreachable') THEN (`+downSinceSQL+`) END, d.archived_at`
+	CASE WHEN st.status IN ('down','unreachable') THEN (` + downSinceSQL + `) END, d.archived_at`
 
 // downSinceSQL: da quando il dispositivo d non risponde, cioè il primo
 // cambio di stato tra le sue sonde attualmente giù.

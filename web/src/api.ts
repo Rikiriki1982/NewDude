@@ -40,15 +40,16 @@ export interface Probe {
   checked_at: string | null; changed_at: string | null
 }
 
-export type NodeKind = 'device' | 'submap' | 'cloud' | 'label'
+export type NodeKind = 'device' | 'submap' | 'cloud' | 'label' | 'point'
 export interface MapNode {
   id: number; kind: NodeKind; device_id: number | null; target_map_id: number | null
   name: string; label: string | null; address: string; device_kind: string; status: Status
   up: number; down: number; total: number; x: number; y: number
   info?: string; metrics?: Metrics; maps?: MapRef[]; health?: Health; down_since?: string | null
 }
+export interface LinkType { id: number; key: string | null; name: string; color: string; style: 'solid' | 'dashed' | 'dotted'; width: number; links: number }
 export interface MapLink {
-  id: number; node_a: number; node_b: number; kind: string | null
+  id: number; node_a: number; node_b: number; kind: string | null; type_id: number | null; label: string | null
   probe_id: number | null; iface: string | null; rx_bps: number | null; tx_bps: number | null
 }
 
@@ -191,7 +192,13 @@ export const api = {
   moveNode: (map: number, node: number, x: number, y: number, label?: string) =>
     call<void>('PUT', `/maps/${map}/nodes/${node}`, { x, y, ...(label !== undefined ? { label } : {}) }),
   deleteNode: (map: number, node: number) => call<void>('DELETE', `/maps/${map}/nodes/${node}`),
-  addLink: (map: number, l: { node_a: number; node_b: number; probe_id?: number; iface?: string }) => call<{ id: number }>('POST', `/maps/${map}/links`, l),
+  addLink: (map: number, l: { node_a: number; node_b: number; probe_id?: number; iface?: string; type_id?: number | null; label?: string }) => call<{ id: number }>('POST', `/maps/${map}/links`, l),
+  updateLink: (map: number, link: number, l: { type_id: number | null; label: string; probe_id: number | null; iface: string | null }) =>
+    call<void>('PUT', `/maps/${map}/links/${link}`, l),
+  linkTypes: () => call<LinkType[]>('GET', '/link-types'),
+  saveLinkType: (id: number | null, t: { name: string; color: string; style: string; width: number }) =>
+    call<{ id: number } | void>(id ? 'PUT' : 'POST', id ? `/link-types/${id}` : '/link-types', t),
+  deleteLinkType: (id: number) => call<void>('DELETE', `/link-types/${id}`),
   deleteLink: (map: number, link: number) => call<void>('DELETE', `/maps/${map}/links/${link}`),
 
   // Importazione da The Dude: il file viaggia così com'è, senza JSON.
@@ -249,3 +256,12 @@ export function fmtDate(iso: string | null | undefined): string {
 }
 
 export const originLabel: Record<string, string> = { manual: 'Creata a mano', dude: 'Importata da The Dude', uisp: 'Automatica UISP' }
+
+export const lineStyleLabel: Record<string, string> = { solid: 'Linea continua', dashed: 'Tratteggiata', dotted: 'Puntinata' }
+
+// Tratteggio SVG per lo stile di una tratta.
+export function dashOf(style: string | undefined, width = 2): string | undefined {
+  if (style === 'dashed') return `${width * 4} ${width * 2.5}`
+  if (style === 'dotted') return `${Math.max(1, width / 2)} ${width * 2.5}`
+  return undefined
+}

@@ -6,7 +6,7 @@ import {
   type Connection, type Edge, type Node, type NodeProps,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
-import { api, formatBps, since, type Device, type MapSummary, type MapLink, type MapNode, type NetMap, type NodeKind, type Status } from '../api'
+import { api, dashOf, formatBps, lineStyleLabel, since, type Device, type LinkType, type MapSummary, type MapLink, type MapNode, type NetMap, type NodeKind, type Status } from '../api'
 import { clientCount, ContextMenu, deviceMenu, HealthLine, PreviewCard, RemotePreview, type MenuItem } from '../preview'
 import { useLive } from '../live'
 import { useIsAdmin } from '../App'
@@ -138,7 +138,43 @@ function LabelNodeView({ data, selected }: NodeProps<DeviceNode>) {
   )
 }
 
-const nodeTypes = { device: DeviceNodeView, submap: SubmapNodeView, cloud: CloudNodeView, label: LabelNodeView }
+// Punto fisso: un pallino (palo, armadio, giunzione) con un nome facoltativo.
+function PointNodeView({ data, selected }: NodeProps<DeviceNode>) {
+  return (
+    <div className={`map-node map-point ${selected ? 'selected' : ''}`}>
+      <Handles />
+      <span className="point-dot" />
+      {data.name && <span className="point-name">{data.name}</span>}
+    </div>
+  )
+}
+
+const nodeTypes = { device: DeviceNodeView, submap: SubmapNodeView, cloud: CloudNodeView, label: LabelNodeView, point: PointNodeView }
+
+// Legenda dei tipi di tratta usati nella mappa, più gli stati.
+function Legend({ types, used }: { types: LinkType[]; used: Set<number> }) {
+  const [open, setOpen] = useState(true)
+  const shown = types.filter(t => used.has(t.id))
+  return (
+    <div className="map-legend card">
+      <button className="link small" onClick={() => setOpen(o => !o)} aria-expanded={open}>Legenda {open ? '▾' : '▸'}</button>
+      {open && <ul>
+        {shown.map(t => <li key={t.id}><LineSample color={t.color} style={t.style} width={t.width} /> {t.name}</li>)}
+        <li><LineSample color="var(--down)" style="dashed" width={2} /> Giù / offline</li>
+        <li><LineSample color="var(--unreachable)" style="dashed" width={2} /> Irraggiungibile</li>
+        {shown.length === 0 && <li className="muted small">Clic su un collegamento per sceglierne il tipo</li>}
+      </ul>}
+    </div>
+  )
+}
+
+export function LineSample({ color, style, width }: { color: string; style: string; width: number }) {
+  return (
+    <svg width="36" height="10" aria-hidden="true">
+      <line x1="2" y1="5" x2="34" y2="5" stroke={color} strokeWidth={width} strokeDasharray={dashOf(style, width)} strokeLinecap="round" />
+    </svg>
+  )
+}
 
 // Tipi di collegamento disegnati tratteggiati (radio).
 const wirelessKinds = new Set(['point to point', 'wireless'])
@@ -160,6 +196,12 @@ function MapEditor() {
 
   const [maps, setMaps] = useState<MapSummary[] | null>(null)
   const [find, setFind] = useState('')
+  const [linkTypes, setLinkTypes] = useState<LinkType[]>([])
+  // Tipo dato ai collegamenti nuovi, ricordato su questo browser.
+  const [newType, setNewType] = useState<number | null>(() => Number(localStorage.getItem('nd.newLinkType')) || null)
+  useEffect(() => { api.linkTypes().then(setLinkTypes).catch(() => {}) }, [])
+  useEffect(() => { if (newType) localStorage.setItem('nd.newLinkType', String(newType)); else localStorage.removeItem('nd.newLinkType') }, [newType])
+  const typeById = useMemo(() => new Map(linkTypes.map(t => [t.id, t])), [linkTypes])
   const [map, setMap] = useState<NetMap | null>(null)
   const [devices, setDevices] = useState<Device[]>([])
   const [nodes, setNodes, onNodesChange] = useNodesState<DeviceNode>([])
@@ -246,21 +288,29 @@ function MapEditor() {
         .map(id => nodeStatus.get(String(id)))
       const st = ends.includes('down') ? 'down' : ends.includes('unreachable') ? 'unreachable'
         : ends.length > 0 && ends.every(s => s === 'up') ? 'up' : 'unknown'
-      const label = l.rx_bps != null || l.tx_bps != null ? `↓ ${formatBps(l.rx_bps)}  ↑ ${formatBps(l.tx_bps)}` : undefined
+      const traffic = l.rx_bps != null || l.tx_bps != null ? `↓ ${formatBps(l.rx_bps)}  ↑ ${formatBps(l.tx_bps)}` : ''
+      const label = [l.label, traffic].filter(Boolean).join('  ·  ') || undefined
+      // Colore e tratto dal tipo di tratta; se un'estremità è giù il collegamento diventa rosso.
+      const t = l.type_id != null ? typeById.get(l.type_id) : undefined
+      const style = t ? {
+        stroke: st === 'down' ? 'var(--down)' : st === 'unreachable' ? 'var(--unreachable)' : t.color,
+        strokeWidth: t.width, strokeDasharray: st === 'down' && t.style === 'solid' ? dashOf('dashed', t.width) : dashOf(t.style, t.width),
+        strokeLinecap: 'round' as const,
+      } : undefined
       // Collega i lati dei due nodi che si guardano, distribuendo i punti lungo il lato.
       const sh = spread.handle(String(l.id), 'a'), th = spread.handle(String(l.id), 'b')
       return {
         id: String(l.id), source: String(l.node_a), target: String(l.node_b), sourceHandle: sh, targetHandle: th,
-        label, className: `link ${st}${l.kind && wirelessKinds.has(l.kind) ? ' wireless' : ''}`, data: { link: l },
+        label, style, className: `link ${st}${!t && l.kind && wirelessKinds.has(l.kind) ? ' wireless' : ''}`, data: { link: l },
         labelBgPadding: [6, 3] as [number, number], labelBgBorderRadius: 4,
       }
     }))
-  }, [map, nodeStatus, nodeGeom, setEdges])
+  }, [map, nodeStatus, nodeGeom, typeById, setEdges])
 
   const onConnect = useCallback((c: Connection) => {
     if (!mapId || !isAdmin) return
-    api.addLink(mapId, { node_a: Number(c.source), node_b: Number(c.target) }).then(load).catch(e => setError(e.message))
-  }, [mapId, isAdmin, load])
+    api.addLink(mapId, { node_a: Number(c.source), node_b: Number(c.target), type_id: newType }).then(load).catch(e => setError(e.message))
+  }, [mapId, isAdmin, load, newType])
 
   const onNodeDragStop = useCallback((_: unknown, n: DeviceNode) => {
     if (!mapId || !isAdmin) return
@@ -294,11 +344,12 @@ function MapEditor() {
     api.addNode(mapId, deviceId, p.x, p.y).then(load).catch(e => setError(e.message))
   }
 
-  const addElement = (kind: 'submap' | 'cloud' | 'label', target?: number) => {
+  const addElement = (kind: 'submap' | 'cloud' | 'label' | 'point', target?: number) => {
     if (!mapId) return
     let label: string | undefined
     if (kind !== 'submap') {
-      const v = window.prompt(kind === 'cloud' ? 'Nome della nuvola (es. operatore o rete)' : 'Testo dell\'etichetta')
+      const v = window.prompt(kind === 'cloud' ? 'Nome della nuvola (es. operatore o rete)'
+        : kind === 'point' ? 'Nome del punto fisso (es. palo, armadio, giunzione). Puoi lasciarlo vuoto.' : 'Testo dell\'etichetta')
       if (v == null || (kind === 'cloud' && !v.trim())) return
       label = v
     }
@@ -308,8 +359,8 @@ function MapEditor() {
   const onNodeDoubleClick = (n: DeviceNode) => {
     if (n.data.kind === 'device' && n.data.deviceId != null) navigate(`/dispositivi/${n.data.deviceId}`)
     else if (n.data.kind === 'submap' && n.data.targetMapId != null) navigate(`/mappa/${n.data.targetMapId}`)
-    else if (isAdmin && mapId && (n.data.kind === 'cloud' || n.data.kind === 'label')) {
-      const v = window.prompt('Nuovo testo', n.data.name)
+    else if (isAdmin && mapId && (n.data.kind === 'cloud' || n.data.kind === 'label' || n.data.kind === 'point')) {
+      const v = window.prompt(n.data.kind === 'point' ? 'Nome del punto (vuoto = solo il pallino)' : 'Nuovo testo', n.data.name)
       if (v == null || (n.data.kind === 'cloud' && !v.trim())) return
       api.moveNode(mapId, Number(n.id), Math.round(n.position.x), Math.round(n.position.y), v).then(load).catch(e => setError(e.message))
     }
@@ -327,8 +378,8 @@ function MapEditor() {
     } else if (src.kind === 'submap' && src.target_map_id != null) {
       items = [{ title: src.name }, { label: 'Apri la mappa', to: `/mappa/${src.target_map_id}` },
         { label: 'Percorso da qui', to: `/percorso?da=m${src.target_map_id}` }]
-    } else if (isAdmin && (src.kind === 'cloud' || src.kind === 'label')) {
-      items = [{ label: 'Modifica il testo', onClick: () => onNodeDoubleClick(n) }]
+    } else if (isAdmin && (src.kind === 'cloud' || src.kind === 'label' || src.kind === 'point')) {
+      items = [{ label: src.kind === 'point' ? 'Rinomina il punto' : 'Modifica il testo', onClick: () => onNodeDoubleClick(n) }]
     }
     if (isAdmin && mapId) {
       if (items.length > 0) items.push('sep')
@@ -418,6 +469,14 @@ function MapEditor() {
         )}
         {isAdmin && <button className="secondary" onClick={() => addElement('cloud')}>+ Nuvola</button>}
         {isAdmin && <button className="secondary" onClick={() => addElement('label')}>+ Etichetta</button>}
+        {isAdmin && <button className="secondary" onClick={() => addElement('point')} title="Un punto che non è un dispositivo: palo, armadio, giunzione">+ Punto fisso</button>}
+        {isAdmin && linkTypes.length > 0 && (
+          <select value={newType ?? ''} onChange={e => setNewType(e.target.value ? Number(e.target.value) : null)} aria-label="Tipo dei nuovi collegamenti"
+            title="Tipo dato ai collegamenti che crei trascinando da un punto all'altro">
+            <option value="">Nuovi collegamenti: senza tipo</option>
+            {linkTypes.map(t => <option key={t.id} value={t.id}>Nuovi collegamenti: {t.name}</option>)}
+          </select>
+        )}
         {isAdmin && <span className="muted small">Trascina per spostare, collega i punti per creare un collegamento, Canc per rimuovere. Doppio clic su una sottomappa per aprirla.</span>}
         {error && <span className="error small" role="alert" onClick={() => setError('')}>{error}</span>}
       </div>
@@ -445,6 +504,20 @@ function MapEditor() {
           onNodeDragStart={() => setHover(null)}
           onMoveStart={() => setHover(null)}
           onEdgeClick={(_, e) => setSelectedLink((e.data as { link: MapLink }).link)}
+          onEdgeContextMenu={(ev, e) => {
+            ev.preventDefault()
+            if (!isAdmin || !mapId) return
+            const l = (e.data as { link: MapLink }).link
+            const setType = (type_id: number | null) => api.updateLink(mapId, l.id, { type_id, label: l.label ?? '', probe_id: l.probe_id, iface: l.iface }).then(load).catch(er => setError(er.message))
+            setMenu({ x: ev.clientX, y: ev.clientY, items: [
+              { title: 'Tipo di collegamento' },
+              ...linkTypes.map(t => ({ label: `${l.type_id === t.id ? '✓ ' : ''}${t.name}`, onClick: () => setType(t.id) })),
+              { label: `${l.type_id == null ? '✓ ' : ''}Senza tipo`, onClick: () => setType(null) },
+              'sep' as const,
+              { label: 'Modifica (nota, traffico)…', onClick: () => setSelectedLink(l) },
+              { label: 'Elimina collegamento', danger: true, onClick: () => { if (window.confirm('Eliminare questo collegamento dalla mappa?')) onEdgesDelete([e]) } },
+            ] })
+          }}
           onPaneClick={() => { setSelectedLink(null); setMenu(null) }}
           nodesDraggable={isAdmin} nodesConnectable={isAdmin}
           deleteKeyCode={isAdmin ? ['Delete', 'Backspace'] : null}
@@ -453,25 +526,31 @@ function MapEditor() {
         >
           <Background />
           <Controls />
+          {map && <Legend types={linkTypes} used={new Set(map.links.map(l => l.type_id).filter((x): x is number => x != null))} />}
           <MiniMap pannable zoomable bgColor="#161c24" maskColor="rgba(15,20,25,0.6)" nodeColor={n => `var(--${(n.data as DeviceNodeData).status})`} />
         </ReactFlow>
         {hoverCard()}
         {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={closeMenu} />}
         {selectedLink && map && isAdmin && (
-          <LinkPanel map={map} link={selectedLink} onClose={() => setSelectedLink(null)} onSaved={() => { setSelectedLink(null); load() }} />
+          <LinkPanel map={map} link={selectedLink} types={linkTypes} onClose={() => setSelectedLink(null)} onSaved={() => { setSelectedLink(null); load() }} />
         )}
       </div>
     </div>
   )
 }
 
-// Pannello per scegliere da quale interfaccia leggere il traffico di un collegamento.
-function LinkPanel({ map, link, onClose, onSaved }: { map: NetMap; link: MapLink; onClose: () => void; onSaved: () => void }) {
+// Pannello di un collegamento: tipo di tratta, nota e interfaccia da cui leggere il traffico.
+function LinkPanel({ map, link, types, onClose, onSaved }: { map: NetMap; link: MapLink; types: LinkType[]; onClose: () => void; onSaved: () => void }) {
   const [options, setOptions] = useState<{ probe: number; device: string; ifaces: string[] }[]>([])
   const [choice, setChoice] = useState(link.probe_id && link.iface ? `${link.probe_id}|${link.iface}` : '')
+  const [typeId, setTypeId] = useState(link.type_id != null ? String(link.type_id) : '')
+  const [note, setNote] = useState(link.label ?? '')
   const [error, setError] = useState('')
 
   useEffect(() => {
+    setChoice(link.probe_id && link.iface ? `${link.probe_id}|${link.iface}` : '')
+    setTypeId(link.type_id != null ? String(link.type_id) : '')
+    setNote(link.label ?? '')
     const devIds = map.nodes.filter(n => (n.id === link.node_a || n.id === link.node_b) && n.device_id != null).map(n => n.device_id as number)
     Promise.all(devIds.map(async id => {
       const { device, probes } = await api.device(id)
@@ -485,18 +564,31 @@ function LinkPanel({ map, link, onClose, onSaved }: { map: NetMap; link: MapLink
 
   const save = async () => {
     try {
-      await api.deleteLink(map.id, link.id)
       const [probe, iface] = choice.split('|')
-      await api.addLink(map.id, { node_a: link.node_a, node_b: link.node_b, ...(choice ? { probe_id: Number(probe), iface } : {}) })
+      await api.updateLink(map.id, link.id, {
+        type_id: typeId ? Number(typeId) : null, label: note,
+        probe_id: choice ? Number(probe) : null, iface: choice ? iface : null,
+      })
       onSaved()
     } catch (e) {
       setError((e as Error).message)
     }
   }
+  const t = types.find(x => String(x.id) === typeId)
 
   return (
     <div className="side-panel card">
       <h3>Collegamento{link.kind && <span className="muted small"> · {link.kind}</span>}</h3>
+      <label>Tipo di tratta
+        <select value={typeId} onChange={e => setTypeId(e.target.value)}>
+          <option value="">Senza tipo</option>
+          {types.map(x => <option key={x.id} value={x.id}>{x.name} ({lineStyleLabel[x.style].toLowerCase()})</option>)}
+        </select>
+      </label>
+      {t && <div className="row small"><LineSample color={t.color} style={t.style} width={t.width} /> <span className="muted">Colori e tipi si cambiano in Tutte le mappe</span></div>}
+      <label>Nota sul collegamento
+        <input value={note} onChange={e => setNote(e.target.value)} placeholder="es. 5 GHz, 300 Mbit, fibra 12 fibre" maxLength={80} />
+      </label>
       <label>Traffico da
         <select value={choice} onChange={e => setChoice(e.target.value)}>
           <option value="">Nessuno</option>
@@ -505,7 +597,7 @@ function LinkPanel({ map, link, onClose, onSaved }: { map: NetMap; link: MapLink
           )))}
         </select>
       </label>
-      {options.length === 0 && <p className="muted small">Serve una sonda RouterOS o SNMP su uno dei due dispositivi.</p>}
+      {options.length === 0 && <p className="muted small">Per il traffico serve una sonda RouterOS o SNMP su uno dei due dispositivi.</p>}
       {error && <p className="error small">{error}</p>}
       <div className="row">
         <button onClick={save}>Salva</button>

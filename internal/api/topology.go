@@ -165,7 +165,7 @@ type devicePreview struct {
 	Maps    []mapRef           `json:"maps"`
 	// Da quando non risponde (solo se giù o irraggiungibile).
 	DownSince *time.Time `json:"down_since,omitempty"`
-	Dep     parentInfo         `json:"dependency"`
+	Dep       parentInfo `json:"dependency"`
 	// Ultime 2 ore, a intervalli di 2 minuti: cpu.load_pct, mem.used_pct, wireless.clients.
 	Series map[string][][2]float64 `json:"series"`
 }
@@ -330,15 +330,15 @@ func (s *Server) mapHealth(ctx context.Context, mapIDs []int64) (map[int64]*heal
 // con lo stesso nome sono un solo nodo.
 
 type topoNode struct {
-	ID       string `json:"id"`
-	Kind     string `json:"kind"` // device, site, cloud, junction
-	DeviceID *int64 `json:"device_id,omitempty"`
-	MapID    *int64 `json:"map_id,omitempty"`
-	Name     string `json:"name"`
-	Address  string `json:"address,omitempty"`
-	DevKind  string `json:"device_kind,omitempty"`
-	Status   string `json:"status"`
-	Clients  *int   `json:"clients,omitempty"`
+	ID       string             `json:"id"`
+	Kind     string             `json:"kind"` // device, site, cloud, junction
+	DeviceID *int64             `json:"device_id,omitempty"`
+	MapID    *int64             `json:"map_id,omitempty"`
+	Name     string             `json:"name"`
+	Address  string             `json:"address,omitempty"`
+	DevKind  string             `json:"device_kind,omitempty"`
+	Status   string             `json:"status"`
+	Clients  *int               `json:"clients,omitempty"`
 	Metrics  map[string]float64 `json:"metrics,omitempty"`
 	Health   *health            `json:"health,omitempty"` // solo siti
 }
@@ -454,7 +454,7 @@ func (s *Server) buildTopology(ctx context.Context) ([]*topoNode, []topoEdge, er
 	}
 	for _, l := range links {
 		a, b := raw[l.a], raw[l.b]
-		if a != nil && b != nil && a.kind == "label" && b.kind == "label" {
+		if a != nil && b != nil && isJunction(a.kind) && isJunction(b.kind) {
 			parent[find(l.a)] = find(l.b)
 		}
 	}
@@ -474,7 +474,7 @@ func (s *Server) buildTopology(ctx context.Context) ([]*topoNode, []topoEdge, er
 				return "c:" + strings.ToLower(strings.TrimSpace(n.label))
 			}
 			return "c" + strconv.FormatInt(n.id, 10)
-		case "label":
+		case "label", "point":
 			return "j" + strconv.FormatInt(find(n.id), 10)
 		}
 		return ""
@@ -704,3 +704,6 @@ func ordered(a, b string) edgeKey {
 	}
 	return edgeKey{a, b}
 }
+
+// Etichette e punti fissi sono punti di passaggio, non dispositivi.
+func isJunction(kind string) bool { return kind == "label" || kind == "point" }

@@ -95,6 +95,11 @@ func New(st *store.Store, log *slog.Logger, secureCookies bool, static fs.FS) *S
 	s.mux.Handle("DELETE /api/maps/{id}/nodes/{node}", s.auth(true, s.kicking(s.deleteNode)))
 	s.mux.Handle("POST /api/maps/{id}/links", s.auth(true, s.kicking(s.addLink)))
 	s.mux.Handle("DELETE /api/maps/{id}/links/{link}", s.auth(true, s.kicking(s.deleteLink)))
+	s.mux.Handle("PUT /api/maps/{id}/links/{link}", s.auth(true, s.updateLink))
+	s.mux.Handle("GET /api/link-types", s.auth(false, s.listLinkTypes))
+	s.mux.Handle("POST /api/link-types", s.auth(true, s.saveLinkType))
+	s.mux.Handle("PUT /api/link-types/{id}", s.auth(true, s.saveLinkType))
+	s.mux.Handle("DELETE /api/link-types/{id}", s.auth(true, s.deleteLinkType))
 
 	s.mux.Handle("GET /api/live", s.auth(false, s.hub.serveWS))
 

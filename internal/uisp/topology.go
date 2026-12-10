@@ -173,7 +173,7 @@ func buildMaps(ctx context.Context, tx pgx.Tx, integ int64, devs []Device, ids m
 			return
 		}
 		for _, p := range pairs {
-			if _, err = tx.Exec(ctx, `INSERT INTO map_links(map_id,node_a,node_b,auto) VALUES($1,$2,$3,true)`, mapID, p.a, p.b); err != nil {
+			if _, err = tx.Exec(ctx, `INSERT INTO map_links(map_id,node_a,node_b,auto,type_id) VALUES($1,$2,$3,true,(SELECT id FROM link_types WHERE key='wireless'))`, mapID, p.a, p.b); err != nil {
 				return
 			}
 			links++

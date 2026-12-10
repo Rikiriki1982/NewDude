@@ -123,6 +123,11 @@ func TestBuildMapsDB(t *testing.T) {
 	if nMaps != 1 || nNodes != 4 || nLinks != 2 {
 		t.Errorf("mappe=%d nodi=%d collegamenti=%d", nMaps, nNodes, nLinks)
 	}
+	var typed int
+	st.Pool.QueryRow(ctx, `SELECT count(*) FROM map_links l JOIN link_types t ON t.id=l.type_id WHERE l.map_id=$1 AND t.key='wireless'`, mapID).Scan(&typed)
+	if typed != 2 {
+		t.Errorf("collegamenti AP-client con tipo wireless: %d su 2", typed)
+	}
 }
 
 // Mappe e dispositivi UISP eliminati a mano in NewDude non tornano alla

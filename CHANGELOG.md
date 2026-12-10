@@ -8,6 +8,10 @@
 - Archivio dei dispositivi non più usati (Dispositivi › Archivio): non vengono più controllati, spariscono da mappe, allarmi e dipendenze, ma restano con il loro storico e si possono ripristinare o eliminare per sempre. Azioni anche su più dispositivi insieme.
 - Filtri nell'elenco dispositivi: ricerca per nome, IP, modello o MAC, stato, tipo, mappa (anche "in nessuna mappa") e tempo di guasto; colonna con le mappe in cui compare. Nella mappa aperta, "Trova nella mappa" centra un dispositivo.
 - Un dispositivo UISP eliminato non viene ricreato dalla sincronizzazione successiva.
+- Tipi di collegamento (tratte): Fibra, Ponte radio PtP, Ethernet/rame, Wireless AP-client, VPN/tunnel, ognuno con colore, tratto (continuo, tratteggiato, puntinato) e spessore; si modificano e se ne aggiungono altri in Tutte le mappe. Si sceglie cliccando o col tasto destro su un collegamento, oppure in anticipo per i collegamenti nuovi. Se un'estremità è giù il collegamento diventa rosso. I collegamenti già importati dal Dude prendono il tipo dal loro nome (fiber, point to point, ethernet, ...), quelli UISP AP-client sono "Wireless".
+- Nota scritta su un collegamento (es. "5 GHz", "24 fibre"), mostrata sulla mappa.
+- Legenda sulla mappa con i tipi usati e gli stati.
+- Punti fissi sulla mappa: pallini con nome facoltativo (pali, armadi, giunzioni) da collegare come gli altri elementi.
 
 # NewDude 0.1.1
 

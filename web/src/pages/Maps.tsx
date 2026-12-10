@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { api, fmtDate, originLabel, type DismissedMap, type MapSummary } from '../api'
+import { api, fmtDate, lineStyleLabel, originLabel, type DismissedMap, type LinkType, type MapSummary } from '../api'
+import { LineSample } from './MapPage'
 import { useIsAdmin } from '../App'
 
 // Elenco di tutte le mappe: ricerca, filtri ed eliminazione (anche di più
@@ -107,6 +108,7 @@ export default function Maps() {
           </tbody>
         </table>
       )}
+      <LinkTypes />
       {isAdmin && dismissed.length > 0 && (
         <section>
           <h2>Mappe UISP eliminate</h2>
@@ -125,5 +127,72 @@ export default function Maps() {
         </section>
       )}
     </div>
+  )
+}
+
+// Tipi di collegamento: nome, colore e tratto usati sulle mappe e nella legenda.
+function LinkTypes() {
+  const isAdmin = useIsAdmin()
+  const [types, setTypes] = useState<LinkType[]>([])
+  const [error, setError] = useState('')
+  const load = () => api.linkTypes().then(setTypes).catch(e => setError(e.message))
+  useEffect(() => { load() }, [])
+  const blank: Pick<LinkType, 'name' | 'color' | 'style' | 'width'> = { name: '', color: '#ffd33d', style: 'solid', width: 2 }
+  const [draft, setDraft] = useState(blank)
+
+  const save = (t: Pick<LinkType, 'name' | 'color' | 'style' | 'width'>, id: number | null) =>
+    api.saveLinkType(id, t).then(() => { if (!id) setDraft(blank); load() }).catch(e => setError(e.message))
+  const remove = (t: LinkType) => {
+    if (!window.confirm(`Eliminare il tipo "${t.name}"?${t.links > 0 ? ` I ${t.links} collegamenti che lo usano restano, senza tipo.` : ''}`)) return
+    api.deleteLinkType(t.id).then(load).catch(e => setError(e.message))
+  }
+  const set = (id: number, k: keyof LinkType, v: string | number) => setTypes(ts => ts.map(t => t.id === id ? { ...t, [k]: v } : t))
+
+  return (
+    <section>
+      <h2>Tipi di collegamento</h2>
+      <p className="muted small">Ogni tipo ha un colore e un tratto. Lo scegli cliccando (o col tasto destro) su un collegamento nella mappa. Se un'estremità è giù, il collegamento diventa rosso.</p>
+      {error && <p className="error" onClick={() => setError('')}>{error}</p>}
+      <table className="link-types">
+        <thead><tr><th>Esempio</th><th>Nome</th><th>Colore</th><th>Tratto</th><th>Spessore</th><th>Usato</th>{isAdmin && <th />}</tr></thead>
+        <tbody>
+          {types.map(t => (
+            <tr key={t.id}>
+              <td><LineSample color={t.color} style={t.style} width={t.width} /></td>
+              {isAdmin ? <>
+                <td><input value={t.name} onChange={e => set(t.id, 'name', e.target.value)} aria-label="Nome" /></td>
+                <td><input type="color" value={t.color} onChange={e => set(t.id, 'color', e.target.value)} aria-label="Colore" /></td>
+                <td><select value={t.style} onChange={e => set(t.id, 'style', e.target.value)} aria-label="Tratto">
+                  {Object.entries(lineStyleLabel).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                </select></td>
+                <td><select value={t.width} onChange={e => set(t.id, 'width', Number(e.target.value))} aria-label="Spessore">
+                  {[1, 2, 3, 4, 5].map(w => <option key={w} value={w}>{w}</option>)}
+                </select></td>
+              </> : <><td>{t.name}</td><td className="mono small">{t.color}</td><td>{lineStyleLabel[t.style]}</td><td>{t.width}</td></>}
+              <td className="muted small">{t.links} collegamenti</td>
+              {isAdmin && <td><div className="row">
+                <button className="link" onClick={() => save(t, t.id)}>Salva</button>
+                <button className="link danger-link" onClick={() => remove(t)}>Elimina</button>
+              </div></td>}
+            </tr>
+          ))}
+          {isAdmin && (
+            <tr>
+              <td><LineSample color={draft.color} style={draft.style} width={draft.width} /></td>
+              <td><input value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} placeholder="Nuovo tipo, es. Rame telefonico" aria-label="Nome nuovo tipo" /></td>
+              <td><input type="color" value={draft.color} onChange={e => setDraft({ ...draft, color: e.target.value })} aria-label="Colore nuovo tipo" /></td>
+              <td><select value={draft.style} onChange={e => setDraft({ ...draft, style: e.target.value as LinkType['style'] })} aria-label="Tratto nuovo tipo">
+                {Object.entries(lineStyleLabel).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+              </select></td>
+              <td><select value={draft.width} onChange={e => setDraft({ ...draft, width: Number(e.target.value) })} aria-label="Spessore nuovo tipo">
+                {[1, 2, 3, 4, 5].map(w => <option key={w} value={w}>{w}</option>)}
+              </select></td>
+              <td />
+              <td><button className="secondary" disabled={!draft.name.trim()} onClick={() => save(draft, null)}>Aggiungi</button></td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </section>
   )
 }
