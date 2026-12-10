@@ -13,7 +13,9 @@ import (
 const sample = `[
  {"enabled":true,"ipAddress":"10.10.0.2/24",
   "identification":{"id":"a1","name":"Torre Nord AP","mac":"fc:ec:da:11:22:33","model":"LAP-GPS","modelName":"LiteAP GPS","firmwareVersion":"8.7.11","type":"airMax","site":{"name":"Torre Nord"}},
-  "overview":{"status":"active","cpu":12,"ram":48.5,"uptime":86400,"signal":-58,"temperature":41}},
+  "overview":{"status":"active","cpu":12,"ram":48.5,"uptime":86400,"signal":-58,"temperature":41},
+  "interfaces":[{"identification":{"name":"eth0","type":"eth"},"statistics":{"rxrate":902360,"txrate":5064}},
+   {"identification":{"name":"main","type":"wlan"},"statistics":{"rxrate":10928,"txrate":986360},"wireless":{"key":"segreta"}}]},
  {"enabled":true,"ipAddress":"10.10.0.3",
   "identification":{"id":"b2","hostname":"cliente-rossi","modelName":"NanoStation 5AC"},
   "overview":{"status":"disconnected"}}
@@ -49,6 +51,12 @@ func TestDevices(t *testing.T) {
 	d := devs[0]
 	if d.Name() != "Torre Nord AP" || d.Address() != "10.10.0.2" || d.Model() != "LiteAP GPS" || *d.Overview.Signal != -58 {
 		t.Fatalf("decodifica errata: %+v", d)
+	}
+	if rx, tx := d.Traffic(); rx == nil || *rx != 10928 || *tx != 986360 {
+		t.Fatalf("traffico della radio errato: %v %v", rx, tx)
+	}
+	if rx, _ := devs[1].Traffic(); rx != nil {
+		t.Fatal("senza interfacce non c'è traffico")
 	}
 	if devs[1].Name() != "cliente-rossi" || devs[1].Overview.CPU != nil {
 		t.Fatalf("secondo dispositivo errato: %+v", devs[1])

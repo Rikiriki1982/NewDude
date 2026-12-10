@@ -95,7 +95,7 @@ tr.clickable:hover td { background: var(--panel); }
 .map-node-addr { font-size: 11px; color: var(--muted); font-family: ui-monospace, monospace; }
 .hw-icon { flex-shrink: 0; color: var(--muted); }
 .map-node.down .hw-icon { color: var(--down); }
-.hw-cell .hw-icon { vertical-align: -4px; margin-right: 6px; }
+.hw-cell .hw-icon { vertical-align: -6px; margin-right: 6px; }
 .map-node .react-flow__handle { width: 8px; height: 8px; background: var(--muted); border: 0; opacity: 0; }
 .map-node:hover .react-flow__handle.main { opacity: 1; }
 /* Punti di attacco distribuiti lungo i lati: invisibili, solo per i collegamenti. */

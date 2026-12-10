@@ -42,7 +42,7 @@ function PathNodeView({ data }: NodeProps<PNode>) {
     <div className={`map-node ${data.status} ${cls}`}>
       {handles}
       <span className={`dot ${data.status}`} />
-      <HwIcon hw={hwOf({ ...t, kind: t.device_kind })} size={16} />
+      <HwIcon hw={hwOf({ ...t, kind: t.device_kind })} size={24} />
       <div>
         <div className="map-node-name">{t.name}</div>
         <div className="map-node-addr">{t.address}</div>

@@ -50,6 +50,10 @@ type mapLink struct {
 	Iface   *string  `json:"iface"`
 	RxBps   *float64 `json:"rx_bps"` // traffico attuale, se l'interfaccia è nota
 	TxBps   *float64 `json:"tx_bps"`
+	// Senza interfaccia scelta a mano: traffico e capacità della radio del
+	// client UISP all'estremità del collegamento (rx = verso il client).
+	CapBps    *float64 `json:"cap_bps"`
+	TrafficOf *string  `json:"traffic_of"`
 }
 
 var nodeKinds = map[string]bool{"device": true, "submap": true, "cloud": true, "label": true, "point": true}
@@ -265,8 +269,17 @@ func (s *Server) links(ctx context.Context, mapID int64) ([]mapLink, error) {
 		 FROM (SELECT time, value FROM metrics WHERE probe_id=l.probe_id AND name='if.'||l.iface||'.` + dir + `_bytes'
 		       AND time > now() - interval '15 minutes' ORDER BY time DESC LIMIT 2) last)`
 	}
-	rows, _ := s.st.Pool.Query(ctx, `SELECT id,node_a,node_b,kind,type_id,label,probe_id,iface,`+rate("rx")+`,`+rate("tx")+`
-		FROM map_links l WHERE map_id=$1 ORDER BY id`, mapID)
+	last := func(name string) string {
+		return `(SELECT value FROM metrics WHERE probe_id=p.id AND name='` + name + `' AND time > now() - interval '15 minutes' ORDER BY time DESC LIMIT 1)`
+	}
+	rows, _ := s.st.Pool.Query(ctx, `SELECT l.id,l.node_a,l.node_b,l.kind,l.type_id,l.label,l.probe_id,l.iface,
+		COALESCE(`+rate("rx")+`, t.rx), COALESCE(`+rate("tx")+`, t.tx), t.cap, t.name
+		FROM map_links l LEFT JOIN LATERAL (
+			SELECT d.name, `+last("traffic.rx_bps")+` rx, `+last("traffic.tx_bps")+` tx, `+last("wireless.capacity_down_bps")+` cap
+			FROM map_nodes n JOIN devices d ON d.id=n.device_id JOIN probes p ON p.device_id=d.id AND p.kind='uisp'
+			WHERE l.iface IS NULL AND n.id IN (l.node_a, l.node_b) AND d.uisp->>'role' = 'station'
+			ORDER BY n.id = l.node_b DESC LIMIT 1) t ON true
+		WHERE l.map_id=$1 ORDER BY l.id`, mapID)
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[mapLink])
 }
 
