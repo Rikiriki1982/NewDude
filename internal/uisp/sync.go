@@ -93,32 +93,22 @@ func syncDevice(ctx context.Context, tx pgx.Tx, integ int64, d Device, now time.
 		info.PingSet = prev.PingSet
 	}
 
-	// Sonda UISP: una per dispositivo. In attesa di adozione UISP non sa se
-	// il dispositivo è vivo, quindi la sonda si spegne e decide il ping; si
-	// riaccende da sola quando il dispositivo viene adottato.
-	if _, err := tx.Exec(ctx, `INSERT INTO probes(device_id,kind,interval_s,timeout_ms,enabled)
-		SELECT $1,'uisp',60,5000,NOT $2 WHERE NOT EXISTS (SELECT 1 FROM probes WHERE device_id=$1 AND kind='uisp')`, devID, info.Pending); err != nil {
+	// Sonda UISP: una per dispositivo, sempre accesa: lo stato lo dà UISP,
+	// anche per i dispositivi in attesa di adozione.
+	if _, err := tx.Exec(ctx, `INSERT INTO probes(device_id,kind,interval_s,timeout_ms)
+		SELECT $1,'uisp',60,5000 WHERE NOT EXISTS (SELECT 1 FROM probes WHERE device_id=$1 AND kind='uisp')`, devID); err != nil {
 		return 0, err
 	}
-	if (prev == nil && info.Pending) || (prev != nil && prev.Pending != info.Pending) {
-		if _, err := tx.Exec(ctx, `UPDATE probes SET enabled=NOT $2 WHERE device_id=$1 AND kind='uisp'`, devID, info.Pending); err != nil {
-			return 0, err
-		}
-	}
-	// Non più in attesa: il ping aggiunto dalla sincronizzazione si toglie,
-	// lo stato torna a darlo UISP.
-	if !info.Pending && info.PingSet {
+	// Una versione precedente spegneva la sonda UISP e aggiungeva un ping ai
+	// dispositivi in attesa di adozione: si rimette tutto com'era.
+	if info.PingSet {
 		if _, err := tx.Exec(ctx, `DELETE FROM probes WHERE device_id=$1 AND kind='ping'`, devID); err != nil {
 			return 0, err
 		}
-		info.PingSet = false
-	}
-	if info.Pending && !info.PingSet && addr != "-" {
-		if _, err := tx.Exec(ctx, `INSERT INTO probes(device_id,kind,interval_s,timeout_ms)
-			SELECT $1,'ping',60,2000 WHERE NOT EXISTS (SELECT 1 FROM probes WHERE device_id=$1 AND kind='ping')`, devID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE probes SET enabled=true WHERE device_id=$1 AND kind='uisp'`, devID); err != nil {
 			return 0, err
 		}
-		info.PingSet = true
+		info.PingSet = false
 	}
 
 	raw, _ := json.Marshal(info)

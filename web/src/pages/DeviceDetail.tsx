@@ -244,7 +244,7 @@ function UispBox({ info }: { info: UispInfo }) {
       <dl className="kv">
         {rows.filter(([, v]) => v).map(([k, v]) => <div key={k}><dt className="muted">{k}</dt><dd>{v}</dd></div>)}
       </dl>
-      {info.pending && <p className="muted">In attesa di adozione: UISP non controlla questo dispositivo, quindi lo stato in NewDude lo dà il ping. Quando lo adotti in UISP la sonda UISP si riattiva da sola.</p>}
+      {info.pending && <p className="muted">In attesa di adozione in UISP: compare nell'elenco "Pending Adoption" di UISP e qui risulta giù, come in UISP, finché non viene adottato.</p>}
       <p className="muted">Aggiornato {ago(info.synced_at)}. NewDude legge soltanto da UISP, non modifica nulla.</p>
     </section>
   )
