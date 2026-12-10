@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { api, fmtDate, kindLabel, since, statusLabel, type Device } from '../api'
+import { HwIcon, hwOf } from '../hardware'
 import { accessLinks, ContextMenu, deviceMenu, type MenuItem } from '../preview'
 import { useLive } from '../live'
 import { useIsAdmin } from '../App'
@@ -182,7 +183,7 @@ export default function Devices() {
                     <span className="muted small" title={d.uisp.site ? `UISP, ${d.uisp.site}` : 'UISP'}> · UISP: {d.uisp.label}</span>}</td>
                 <td className="mono">{d.address}{d.api_port && d.kind === 'mikrotik' ? `:${d.api_port}` : ''}</td>
                 <td>{kindLabel[d.kind] ?? d.kind}</td>
-                <td>{d.model ?? '–'}</td>
+                <td className="hw-cell"><HwIcon hw={hwOf({ ...d, role: d.uisp?.role })} />{d.model ?? '–'}</td>
                 {tab === 'active' ? <>
                   <td>{d.down_since && (d.status === 'down' || d.status === 'unreachable')
                     ? <span className="down-since" title={`dal ${fmtDate(d.down_since)}`}>{since(d.down_since)}</span> : <span className="muted">–</span>}</td>
