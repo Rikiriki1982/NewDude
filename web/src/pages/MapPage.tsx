@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
-  Background, ConnectionMode, Controls, Handle, MiniMap, Position, ReactFlow, ReactFlowProvider,
+  Background, ConnectionMode, Controls, Handle, MiniMap, Position, ReactFlow, ReactFlowProvider, SelectionMode,
   useEdgesState, useNodesState, useReactFlow,
   type Connection, type Edge, type Node, type NodeProps,
 } from '@xyflow/react'
@@ -312,10 +312,20 @@ function MapEditor() {
     api.addLink(mapId, { node_a: Number(c.source), node_b: Number(c.target), type_id: newType }).then(load).catch(e => setError(e.message))
   }, [mapId, isAdmin, load, newType])
 
-  const onNodeDragStop = useCallback((_: unknown, n: DeviceNode) => {
+  // Salva la posizione di tutti gli elementi spostati (anche più di uno, se selezionati insieme).
+  const saveMoved = useCallback((moved: DeviceNode[]) => {
     if (!mapId || !isAdmin) return
-    api.moveNode(mapId, Number(n.id), Math.round(n.position.x), Math.round(n.position.y)).catch(e => setError(e.message))
+    Promise.all(moved.map(n => api.moveNode(mapId, Number(n.id), Math.round(n.position.x), Math.round(n.position.y))))
+      .catch(e => setError(e.message))
   }, [mapId, isAdmin])
+  const onNodeDragStop = useCallback((_: unknown, n: DeviceNode, ns: DeviceNode[]) => saveMoved(ns.length ? ns : [n]), [saveMoved])
+
+  // Prima di togliere più elementi insieme (es. selezionati col rettangolo) chiede conferma.
+  const onBeforeDelete = useCallback(async ({ nodes: ns, edges: es }: { nodes: DeviceNode[]; edges: Edge[] }) => {
+    if (ns.length > 1) return window.confirm(`Togliere ${ns.length} elementi dalla mappa (con i loro collegamenti)? I dispositivi restano in NewDude.`)
+    if (es.length > 1 && ns.length === 0) return window.confirm(`Eliminare ${es.length} collegamenti dalla mappa?`)
+    return true
+  }, [])
 
   const onNodesDelete = useCallback((ns: DeviceNode[]) => {
     if (!mapId) return
@@ -477,7 +487,7 @@ function MapEditor() {
             {linkTypes.map(t => <option key={t.id} value={t.id}>Nuovi collegamenti: {t.name}</option>)}
           </select>
         )}
-        {isAdmin && <span className="muted small">Trascina per spostare, collega i punti per creare un collegamento, Canc per rimuovere. Doppio clic su una sottomappa per aprirla.</span>}
+        {isAdmin && <span className="muted small">Trascina sullo sfondo per selezionare col rettangolo (Ctrl per aggiungere), tasto destro o centrale per spostare la vista. Collega i punti per creare un collegamento, Canc per rimuovere.</span>}
         {error && <span className="error small" role="alert" onClick={() => setError('')}>{error}</span>}
       </div>
       {map && (
@@ -520,6 +530,10 @@ function MapEditor() {
           }}
           onPaneClick={() => { setSelectedLink(null); setMenu(null) }}
           nodesDraggable={isAdmin} nodesConnectable={isAdmin}
+          selectionOnDrag panOnDrag={[1, 2]} selectionMode={SelectionMode.Partial} multiSelectionKeyCode={['Control', 'Meta', 'Shift']}
+          onBeforeDelete={onBeforeDelete}
+          onSelectionDragStop={(_, ns) => saveMoved(ns as DeviceNode[])}
+          onPaneContextMenu={e => e.preventDefault()}
           deleteKeyCode={isAdmin ? ['Delete', 'Backspace'] : null}
           connectionMode={ConnectionMode.Loose}
           forceColorMode="dark" fitView proOptions={{ hideAttribution: true }}
@@ -530,11 +544,42 @@ function MapEditor() {
           <MiniMap pannable zoomable bgColor="#161c24" maskColor="rgba(15,20,25,0.6)" nodeColor={n => `var(--${(n.data as DeviceNodeData).status})`} />
         </ReactFlow>
         {hoverCard()}
+        {isAdmin && mapId && <SelectionBar nodes={nodes.filter(n => n.selected)} links={map?.links ?? []} types={linkTypes}
+          onRemove={ns => { void onBeforeDelete({ nodes: ns, edges: [] }).then(ok => ok && onNodesDelete(ns)) }}
+          onType={(ids, type_id) => Promise.all(ids.map(l => api.updateLink(mapId, l.id, { type_id, label: l.label ?? '', probe_id: l.probe_id, iface: l.iface }))).then(load).catch(e => setError(e.message))}
+          onClear={() => setNodes(ns => ns.map(n => n.selected ? { ...n, selected: false } : n))} />}
         {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={closeMenu} />}
         {selectedLink && map && isAdmin && (
           <LinkPanel map={map} link={selectedLink} types={linkTypes} onClose={() => setSelectedLink(null)} onSaved={() => { setSelectedLink(null); load() }} />
         )}
       </div>
+    </div>
+  )
+}
+
+// Barra per gli elementi selezionati (col rettangolo o con Ctrl+clic).
+function SelectionBar({ nodes, links, types, onRemove, onType, onClear }: {
+  nodes: DeviceNode[]; links: MapLink[]; types: LinkType[]
+  onRemove: (ns: DeviceNode[]) => void; onType: (ls: MapLink[], type: number | null) => void; onClear: () => void
+}) {
+  if (nodes.length < 2) return null
+  const ids = new Set(nodes.map(n => Number(n.id)))
+  const inner = links.filter(l => ids.has(l.node_a) && ids.has(l.node_b))
+  const devices = nodes.filter(n => n.data.kind === 'device').length
+  return (
+    <div className="selection-bar card" role="toolbar" aria-label="Elementi selezionati">
+      <b>{nodes.length} selezionati</b>
+      <span className="muted small">{devices} dispositivi · {inner.length} collegamenti tra loro · trascinane uno per spostarli tutti</span>
+      {inner.length > 0 && types.length > 0 && (
+        <select value="" aria-label="Tipo dei collegamenti tra i selezionati"
+          onChange={e => e.target.value !== '' && onType(inner, e.target.value === 'none' ? null : Number(e.target.value))}>
+          <option value="">Tipo dei {inner.length} collegamenti…</option>
+          {types.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+          <option value="none">Senza tipo</option>
+        </select>
+      )}
+      <button className="danger" onClick={() => onRemove(nodes)}>Togli dalla mappa</button>
+      <button className="link" onClick={onClear}>Deseleziona</button>
     </div>
   )
 }

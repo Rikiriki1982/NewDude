@@ -204,3 +204,7 @@ ul.facts { margin: 0; padding-left: 18px; display: flex; flex-direction: column;
 .map-legend ul { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .map-legend li { display: flex; align-items: center; gap: 8px; }
 .link-types td input[type=color] { width: 40px; height: 28px; padding: 2px; }
+
+/* Selezione a rettangolo e barra degli elementi selezionati. */
+.react-flow__selection, .react-flow__nodesselection-rect { background: rgba(79, 163, 255, .08); border: 1px dashed var(--accent); }
+.selection-bar { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); z-index: 10; display: flex; gap: 12px; align-items: center; padding: 8px 14px; white-space: nowrap; }
