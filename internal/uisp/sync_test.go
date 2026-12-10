@@ -15,11 +15,17 @@ func TestPending(t *testing.T) {
 	if !d.Pending() || d.StatusLabel() != "in attesa di adozione" {
 		t.Fatalf("pending non riconosciuto: %+v", d)
 	}
-	// Adottato ma offline: UISP lo segna disconnected e authorized=false.
+	// Nell'elenco "Pending Adoption" di UISP: disconnected con authorized=false.
 	d = Device{}
 	json.Unmarshal([]byte(`{"identification":{"id":"y","authorized":false},"overview":{"status":"disconnected"}}`), &d)
+	if !d.Pending() {
+		t.Fatalf("authorized=false deve essere in attesa di adozione")
+	}
+	// Offline e adottato.
+	d = Device{}
+	json.Unmarshal([]byte(`{"identification":{"id":"z","authorized":true},"overview":{"status":"disconnected"}}`), &d)
 	if d.Pending() || d.StatusLabel() != "disconnesso" {
-		t.Fatalf("disconnesso scambiato per pending")
+		t.Fatalf("offline adottato scambiato per pending")
 	}
 }
 
@@ -79,26 +85,18 @@ func TestSyncPendingAndLinkDB(t *testing.T) {
 			FROM probes p JOIN devices d ON d.id=p.device_id WHERE d.integration_id=$1 AND d.external_id=$2`, integ, ext).Scan(&uispOn, &ping)
 		return
 	}
-	if on, ping := probes("st1"); on || ping != 1 {
+	// In attesa di adozione: niente ping, la sonda UISP resta accesa (dirà giù).
+	if on, ping := probes("st1"); !on || ping != 0 {
 		t.Fatalf("in attesa: sonda uisp accesa=%v ping=%d", on, ping)
 	}
-	if on, ping := probes("st2"); !on || ping != 0 {
-		t.Fatalf("disconnesso: sonda uisp accesa=%v ping=%d", on, ping)
-	}
-	// Adottato: la sonda UISP si riaccende e il ping aggiunto si toglie.
-	devs[1] = parse(`{"ipAddress":"198.51.100.10","identification":{"id":"st1","name":"Rossi","authorized":true},"overview":{"status":"active"}}`)
-	if res, err = upsert(ctx, st, integ, devs); err != nil || res.Added != 0 || res.Updated != 3 {
+	// Dati lasciati dalla versione precedente: sonda UISP spenta + ping aggiunto.
+	st.Pool.Exec(ctx, `UPDATE probes SET enabled=false WHERE kind='uisp' AND device_id=(SELECT id FROM devices WHERE integration_id=$1 AND external_id='st1')`, integ)
+	st.Pool.Exec(ctx, `INSERT INTO probes(device_id,kind) SELECT id,'ping' FROM devices WHERE integration_id=$1 AND external_id='st1'`, integ)
+	st.Pool.Exec(ctx, `UPDATE devices SET uisp = uisp || '{"ping_added":true}' WHERE integration_id=$1 AND external_id='st1'`, integ)
+	if res, err = upsert(ctx, st, integ, devs); err != nil || res.Added != 0 || res.Updated != 3 || res.Pending != 2 || res.Offline != 1 {
 		t.Fatalf("seconda: %+v %v", res, err)
 	}
 	if on, ping := probes("st1"); !on || ping != 0 {
-		t.Fatalf("adottato: sonda uisp accesa=%v ping=%d (il ping aggiunto va tolto)", on, ping)
-	}
-	// Prima segnato in attesa per errore, ora disconnesso: torna giù via UISP.
-	devs[1] = parse(`{"ipAddress":"198.51.100.10","identification":{"id":"st1","name":"Rossi","authorized":false},"overview":{"status":"disconnected"}}`)
-	if res, err = upsert(ctx, st, integ, devs); err != nil || res.Pending != 1 || res.Offline != 2 {
-		t.Fatalf("terza: %+v %v", res, err)
-	}
-	if on, _ := probes("st1"); !on {
-		t.Fatal("disconnesso: la sonda UISP deve restare accesa")
+		t.Fatalf("pulizia: sonda uisp accesa=%v ping=%d", on, ping)
 	}
 }

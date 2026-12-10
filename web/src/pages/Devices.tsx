@@ -55,7 +55,7 @@ export default function Devices() {
     .filter(d => !fStatus || (fStatus === 'down' ? d.status === 'down' || d.status === 'unreachable' : d.status === fStatus))
     .filter(d => !fKind || d.kind === fKind)
     .filter(d => !fMap || (fMap === 'none' ? !(d.maps?.length) : d.maps?.some(m => String(m.id) === fMap)))
-    .filter(d => !fUisp || (fUisp === 'pending' ? d.uisp?.pending : fUisp === 'offline' ? d.uisp?.status === 'disconnected' : fUisp === 'any' ? !!d.uisp : !d.uisp))
+    .filter(d => !fUisp || (fUisp === 'pending' ? d.uisp?.pending : fUisp === 'offline' ? d.uisp?.status === 'disconnected' && !d.uisp.pending : fUisp === 'any' ? !!d.uisp : !d.uisp))
     .filter(d => !fDown || (d.down_since != null && now - new Date(d.down_since).getTime() >= Number(fDown) * 1000))
     .sort((a, b) => {
       if (tab === 'active') {

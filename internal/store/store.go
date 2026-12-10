@@ -201,14 +201,18 @@ func (s *Store) WriteStates(ctx context.Context, ups []StateUpdate) error {
 	}
 	b := &pgx.Batch{}
 	for _, u := range ups {
+		// WHERE EXISTS: una sonda cancellata mentre il poller la controllava
+		// (es. dalla sincronizzazione UISP) viene saltata invece di far
+		// fallire per chiave esterna l'intero gruppo di stati.
 		b.Queue(`INSERT INTO probe_state(probe_id,status,message,checked_at,changed_at)
-		         VALUES($1,$2,$3,$4,$4)
+		         SELECT $1,$2,$3,$4,$4 WHERE EXISTS (SELECT 1 FROM probes WHERE id=$1)
 		         ON CONFLICT (probe_id) DO UPDATE SET status=EXCLUDED.status, message=EXCLUDED.message,
 		           checked_at=EXCLUDED.checked_at,
 		           changed_at=CASE WHEN probe_state.status<>EXCLUDED.status THEN EXCLUDED.checked_at ELSE probe_state.changed_at END`,
 			u.ProbeID, u.Status, u.Message, u.At)
 		if u.Changed {
-			b.Queue(`INSERT INTO events(probe_id,old_status,new_status,message,at) VALUES($1,$2,$3,$4,$5)`,
+			b.Queue(`INSERT INTO events(probe_id,old_status,new_status,message,at)
+			         SELECT $1,$2,$3,$4,$5 WHERE EXISTS (SELECT 1 FROM probes WHERE id=$1)`,
 				u.ProbeID, u.OldStatus, u.Status, u.Message, u.At)
 		}
 	}
