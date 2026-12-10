@@ -253,22 +253,18 @@ func (s *Server) importDevices(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !in.DryRun {
-		tx, err := s.st.Pool.Begin(r.Context())
-		if s.failed(w, err) {
-			return
-		}
-		defer tx.Rollback(r.Context())
-		for i := range rows {
-			if rows[i].Result != "nuovo" {
-				continue
+		if err := pgx.BeginFunc(r.Context(), s.st.Pool, func(tx pgx.Tx) error {
+			for i := range rows {
+				if rows[i].Result == "nuovo" {
+					id, err := s.insertDevice(r.Context(), tx, rows[i].in)
+					if err != nil {
+						return err
+					}
+					rows[i].Result, rows[i].ID = "creato", id
+				}
 			}
-			id, err := s.insertDevice(r.Context(), tx, rows[i].in)
-			if s.failed(w, err) {
-				return
-			}
-			rows[i].Result, rows[i].ID = "creato", id
-		}
-		if err := tx.Commit(r.Context()); s.failed(w, err) {
+			return nil
+		}); s.failed(w, err) {
 			return
 		}
 	}

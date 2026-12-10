@@ -80,19 +80,13 @@ func (s *Store) migrate(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		tx, err := s.Pool.Begin(ctx)
-		if err != nil {
+		if err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, string(sql)); err != nil {
+				return fmt.Errorf("migrazione %s: %w", n, err)
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO schema_migrations(name) VALUES($1)`, n)
 			return err
-		}
-		if _, err := tx.Exec(ctx, string(sql)); err != nil {
-			tx.Rollback(ctx)
-			return fmt.Errorf("migrazione %s: %w", n, err)
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations(name) VALUES($1)`, n); err != nil {
-			tx.Rollback(ctx)
-			return err
-		}
-		if err := tx.Commit(ctx); err != nil {
+		}); err != nil {
 			return err
 		}
 	}
@@ -244,22 +238,19 @@ type Neighbor struct {
 
 // WriteNeighbors sostituisce i vicini di un dispositivo con quelli appena letti.
 func (s *Store) WriteNeighbors(ctx context.Context, deviceID int64, ns []Neighbor) error {
-	tx, err := s.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `DELETE FROM neighbors WHERE device_id=$1`, deviceID); err != nil {
-		return err
-	}
-	for _, n := range ns {
-		if _, err := tx.Exec(ctx, `INSERT INTO neighbors(device_id,iface,mac,address,identity,platform,board)
-			VALUES($1,$2,$3,NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),NULLIF($7,''))
-			ON CONFLICT (device_id,iface,mac) DO UPDATE SET address=EXCLUDED.address, identity=EXCLUDED.identity,
-			platform=EXCLUDED.platform, board=EXCLUDED.board, seen_at=now()`,
-			deviceID, n.Iface, strings.ToUpper(n.MAC), n.Address, n.Identity, n.Platform, n.Board); err != nil {
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `DELETE FROM neighbors WHERE device_id=$1`, deviceID); err != nil {
 			return err
 		}
-	}
-	return tx.Commit(ctx)
+		for _, n := range ns {
+			if _, err := tx.Exec(ctx, `INSERT INTO neighbors(device_id,iface,mac,address,identity,platform,board)
+				VALUES($1,$2,$3,NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),NULLIF($7,''))
+				ON CONFLICT (device_id,iface,mac) DO UPDATE SET address=EXCLUDED.address, identity=EXCLUDED.identity,
+				platform=EXCLUDED.platform, board=EXCLUDED.board, seen_at=now()`,
+				deviceID, n.Iface, strings.ToUpper(n.MAC), n.Address, n.Identity, n.Platform, n.Board); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

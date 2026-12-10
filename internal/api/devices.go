@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type device struct {
@@ -180,16 +182,11 @@ func (s *Server) createDevice(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, msg)
 		return
 	}
-	tx, err := s.st.Pool.Begin(r.Context())
-	if s.failed(w, err) {
-		return
-	}
-	defer tx.Rollback(r.Context())
-	id, err := s.insertDevice(r.Context(), tx, in)
-	if s.failed(w, err) {
-		return
-	}
-	if err := tx.Commit(r.Context()); s.failed(w, err) {
+	var id int64
+	if err := pgx.BeginFunc(r.Context(), s.st.Pool, func(tx pgx.Tx) (err error) {
+		id, err = s.insertDevice(r.Context(), tx, in)
+		return err
+	}); s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusCreated)
@@ -275,21 +272,16 @@ func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	tx, err := s.st.Pool.Begin(ctx)
-	if s.failed(w, err) {
-		return
-	}
-	defer tx.Rollback(ctx)
-	// Un dispositivo UISP eliminato non deve tornare alla prossima sincronizzazione.
-	if _, err := tx.Exec(ctx, `INSERT INTO dismissed(integration_id,kind,key,name)
-		SELECT integration_id,'device',external_id,name FROM devices
-		WHERE id=$1 AND integration_id IS NOT NULL AND external_id IS NOT NULL ON CONFLICT DO NOTHING`, id); s.failed(w, err) {
-		return
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM devices WHERE id=$1`, id); s.failed(w, err) {
-		return
-	}
-	if err := tx.Commit(ctx); s.failed(w, err) {
+	if err := pgx.BeginFunc(ctx, s.st.Pool, func(tx pgx.Tx) error {
+		// Un dispositivo UISP eliminato non deve tornare alla prossima sincronizzazione.
+		if _, err := tx.Exec(ctx, `INSERT INTO dismissed(integration_id,kind,key,name)
+			SELECT integration_id,'device',external_id,name FROM devices
+			WHERE id=$1 AND integration_id IS NOT NULL AND external_id IS NOT NULL ON CONFLICT DO NOTHING`, id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `DELETE FROM devices WHERE id=$1`, id)
+		return err
+	}); s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -430,43 +422,31 @@ func (s *Server) bulkDevices(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "nessun dispositivo scelto")
 		return
 	}
-	ctx := r.Context()
-	tx, err := s.st.Pool.Begin(ctx)
-	if s.failed(w, err) {
-		return
-	}
-	defer tx.Rollback(ctx)
-	var n int64
-	switch in.Action {
-	case "archive":
-		tag, err := tx.Exec(ctx, `UPDATE devices SET archived_at=now() WHERE id = ANY($1) AND archived_at IS NULL`, in.IDs)
-		if s.failed(w, err) {
-			return
-		}
-		n = tag.RowsAffected()
-	case "restore":
-		tag, err := tx.Exec(ctx, `UPDATE devices SET archived_at=NULL WHERE id = ANY($1) AND archived_at IS NOT NULL`, in.IDs)
-		if s.failed(w, err) {
-			return
-		}
-		n = tag.RowsAffected()
-	case "delete":
-		if _, err := tx.Exec(ctx, `INSERT INTO dismissed(integration_id,kind,key,name)
-			SELECT integration_id,'device',external_id,name FROM devices
-			WHERE id = ANY($1) AND integration_id IS NOT NULL AND external_id IS NOT NULL
-			ON CONFLICT DO NOTHING`, in.IDs); s.failed(w, err) {
-			return
-		}
-		tag, err := tx.Exec(ctx, `DELETE FROM devices WHERE id = ANY($1)`, in.IDs)
-		if s.failed(w, err) {
-			return
-		}
-		n = tag.RowsAffected()
-	default:
+	if in.Action != "archive" && in.Action != "restore" && in.Action != "delete" {
 		fail(w, http.StatusBadRequest, "azione non valida")
 		return
 	}
-	if err := tx.Commit(ctx); s.failed(w, err) {
+	ctx := r.Context()
+	var n int64
+	if err := pgx.BeginFunc(ctx, s.st.Pool, func(tx pgx.Tx) (err error) {
+		var tag pgconn.CommandTag
+		switch in.Action {
+		case "archive":
+			tag, err = tx.Exec(ctx, `UPDATE devices SET archived_at=now() WHERE id = ANY($1) AND archived_at IS NULL`, in.IDs)
+		case "restore":
+			tag, err = tx.Exec(ctx, `UPDATE devices SET archived_at=NULL WHERE id = ANY($1) AND archived_at IS NOT NULL`, in.IDs)
+		case "delete":
+			if _, err := tx.Exec(ctx, `INSERT INTO dismissed(integration_id,kind,key,name)
+				SELECT integration_id,'device',external_id,name FROM devices
+				WHERE id = ANY($1) AND integration_id IS NOT NULL AND external_id IS NOT NULL
+				ON CONFLICT DO NOTHING`, in.IDs); err != nil {
+				return err
+			}
+			tag, err = tx.Exec(ctx, `DELETE FROM devices WHERE id = ANY($1)`, in.IDs)
+		}
+		n = tag.RowsAffected()
+		return err
+	}); s.failed(w, err) {
 		return
 	}
 	reply(w, map[string]int64{"changed": n})

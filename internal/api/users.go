@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const minPassword = 8
@@ -77,25 +79,16 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "la password deve avere almeno 8 caratteri")
 		return
 	}
-	tx, err := s.st.Pool.Begin(r.Context())
-	if s.failed(w, err) {
-		return
-	}
-	defer tx.Rollback(r.Context())
-	if _, err := tx.Exec(r.Context(), `UPDATE users SET role=$2 WHERE id=$1`, id, in.Role); s.failed(w, err) {
-		return
-	}
-	if in.Password != "" {
+	if err := pgx.BeginFunc(r.Context(), s.st.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(r.Context(), `UPDATE users SET role=$2 WHERE id=$1`, id, in.Role); err != nil || in.Password == "" {
+			return err
+		}
 		h, _ := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
-		if _, err := tx.Exec(r.Context(), `UPDATE users SET password_hash=$2 WHERE id=$1`, id, string(h)); s.failed(w, err) {
-			return
-		}
-		// Chiude le sessioni aperte con la vecchia password.
-		if _, err := tx.Exec(r.Context(), `DELETE FROM sessions WHERE user_id=$1`, id); s.failed(w, err) {
-			return
-		}
-	}
-	if err := tx.Commit(r.Context()); s.failed(w, err) {
+		// Cambia la password e chiude le sessioni aperte con quella vecchia.
+		_, err := tx.Exec(r.Context(), `WITH u AS (UPDATE users SET password_hash=$2 WHERE id=$1)
+			DELETE FROM sessions WHERE user_id=$1`, id, string(h))
+		return err
+	}); s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

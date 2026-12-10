@@ -125,21 +125,18 @@ func (s *Server) RecomputeParents(ctx context.Context) (int, error) {
 		ids = append(ids, c)
 		pars = append(pars, p)
 	}
-	tx, err := s.st.Pool.Begin(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `UPDATE devices SET parent_id=NULL WHERE NOT parent_manual AND parent_id IS NOT NULL
-		AND NOT (id = ANY($1))`, ids); err != nil {
-		return 0, err
-	}
-	tag, err := tx.Exec(ctx, `UPDATE devices d SET parent_id=x.p FROM unnest($1::bigint[], $2::bigint[]) AS x(c, p)
-		WHERE d.id=x.c AND NOT d.parent_manual AND d.parent_id IS DISTINCT FROM x.p`, ids, pars)
-	if err != nil {
-		return 0, err
-	}
-	return int(tag.RowsAffected()), tx.Commit(ctx)
+	var n int
+	err = pgx.BeginFunc(ctx, s.st.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE devices SET parent_id=NULL WHERE NOT parent_manual AND parent_id IS NOT NULL
+			AND NOT (id = ANY($1))`, ids); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE devices d SET parent_id=x.p FROM unnest($1::bigint[], $2::bigint[]) AS x(c, p)
+			WHERE d.id=x.c AND NOT d.parent_manual AND d.parent_id IS DISTINCT FROM x.p`, ids, pars)
+		n = int(tag.RowsAffected())
+		return err
+	})
+	return n, err
 }
 
 // runParents ricalcola i padri ogni pochi minuti (le mappe cambiano).
@@ -251,12 +248,12 @@ func (s *Server) setParent(w http.ResponseWriter, r *http.Request) {
 
 // parentInfo: da chi dipende un dispositivo e quanti ne ha a valle.
 type parentInfo struct {
-	ParentID   *int64  `json:"parent_id"`
-	ParentName *string `json:"parent_name"`
-	Manual     bool    `json:"parent_manual"`
-	Below      int     `json:"below"`      // dispositivi a valle (tutti i livelli)
-	BelowDown  int     `json:"below_down"` // di questi, quanti non rispondono
-	Path       []string `json:"path"`      // dal gateway a questo dispositivo
+	ParentID   *int64   `json:"parent_id"`
+	ParentName *string  `json:"parent_name"`
+	Manual     bool     `json:"parent_manual"`
+	Below      int      `json:"below"`      // dispositivi a valle (tutti i livelli)
+	BelowDown  int      `json:"below_down"` // di questi, quanti non rispondono
+	Path       []string `json:"path"`       // dal gateway a questo dispositivo
 }
 
 func (s *Server) parentOf(ctx context.Context, id int64) (parentInfo, error) {

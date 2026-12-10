@@ -82,22 +82,19 @@ func (s *Server) listMaps(w http.ResponseWriter, r *http.Request) {
 // un'integrazione (UISP) vengono ricordate, così la sincronizzazione non le
 // ricrea; si possono ripristinare dall'elenco delle mappe.
 func (s *Server) removeMaps(ctx context.Context, ids []int64) (int64, error) {
-	tx, err := s.st.Pool.Begin(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `INSERT INTO dismissed(integration_id,kind,key,name)
-		SELECT integration_id,'map',external_key,name FROM maps
-		WHERE id = ANY($1) AND integration_id IS NOT NULL AND external_key IS NOT NULL
-		ON CONFLICT DO NOTHING`, ids); err != nil {
-		return 0, err
-	}
-	tag, err := tx.Exec(ctx, `DELETE FROM maps WHERE id = ANY($1)`, ids)
-	if err != nil {
-		return 0, err
-	}
-	return tag.RowsAffected(), tx.Commit(ctx)
+	var n int64
+	err := pgx.BeginFunc(ctx, s.st.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO dismissed(integration_id,kind,key,name)
+			SELECT integration_id,'map',external_key,name FROM maps
+			WHERE id = ANY($1) AND integration_id IS NOT NULL AND external_key IS NOT NULL
+			ON CONFLICT DO NOTHING`, ids); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `DELETE FROM maps WHERE id = ANY($1)`, ids)
+		n = tag.RowsAffected()
+		return err
+	})
+	return n, err
 }
 
 func (s *Server) deleteMaps(w http.ResponseWriter, r *http.Request) {
