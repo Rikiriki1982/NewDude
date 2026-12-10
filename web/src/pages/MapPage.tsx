@@ -7,7 +7,7 @@ import {
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import { api, dashOf, formatBps, lineStyleLabel, since, type Device, type LinkType, type MapSummary, type MapLink, type MapNode, type NetMap, type NodeKind, type Status } from '../api'
-import { clientCount, ContextMenu, deviceMenu, HealthLine, PreviewCard, RemotePreview, type MenuItem } from '../preview'
+import { clientCount, ContextMenu, deviceMenu, HealthLine, linkStatus, PreviewCard, RemotePreview, wirelessKinds, type MenuItem } from '../preview'
 import { useLive } from '../live'
 import { useIsAdmin } from '../App'
 
@@ -82,6 +82,7 @@ export function spreadHandles(links: { id: string; a: string; b: string }[], geo
 }
 
 function DeviceNodeView({ data, selected }: NodeProps<DeviceNode>) {
+  const c = clientCount(data.src.metrics)
   return (
     <div className={`map-node ${data.status} ${selected ? 'selected' : ''}`}>
       <Handles />
@@ -92,15 +93,9 @@ function DeviceNodeView({ data, selected }: NodeProps<DeviceNode>) {
         {data.src.down_since && (data.status === 'down' || data.status === 'unreachable') &&
           <div className="map-node-since">giù da {since(data.src.down_since)}</div>}
       </div>
-      <ClientBadge node={data.src} />
+      {c && <span className="client-badge" title={` `}>{c.n}</span>}
     </div>
   )
-}
-
-function ClientBadge({ node }: { node: MapNode }) {
-  const c = clientCount(node.metrics)
-  if (!c) return null
-  return <span className="client-badge" title={` `}>{c.n}</span>
 }
 
 // Rimando a un'altra mappa: mostra lo stato dei suoi dispositivi, doppio clic per aprirla.
@@ -120,36 +115,19 @@ function SubmapNodeView({ data, selected }: NodeProps<DeviceNode>) {
   )
 }
 
-function CloudNodeView({ data, selected }: NodeProps<DeviceNode>) {
+// Nuvola, etichetta e punto fisso (un pallino: palo, armadio, giunzione) con un nome facoltativo.
+function ShapeNodeView({ type, data, selected }: NodeProps<DeviceNode>) {
+  const cls = type === 'cloud' ? 'map-cloud' : type === 'point' ? 'map-point' : `map-label ${data.name ? '' : 'dot-only'}`
   return (
-    <div className={`map-node map-cloud ${selected ? 'selected' : ''}`}>
+    <div className={`map-node ${cls} ${selected ? 'selected' : ''}`}>
       <Handles />
-      <div className="map-node-name">{data.name}</div>
+      {type === 'cloud' ? <div className="map-node-name">{data.name}</div>
+        : type === 'point' ? <><span className="point-dot" />{data.name && <span className="point-name">{data.name}</span>}</> : data.name}
     </div>
   )
 }
 
-function LabelNodeView({ data, selected }: NodeProps<DeviceNode>) {
-  return (
-    <div className={`map-node map-label ${data.name ? '' : 'dot-only'} ${selected ? 'selected' : ''}`}>
-      <Handles />
-      {data.name}
-    </div>
-  )
-}
-
-// Punto fisso: un pallino (palo, armadio, giunzione) con un nome facoltativo.
-function PointNodeView({ data, selected }: NodeProps<DeviceNode>) {
-  return (
-    <div className={`map-node map-point ${selected ? 'selected' : ''}`}>
-      <Handles />
-      <span className="point-dot" />
-      {data.name && <span className="point-name">{data.name}</span>}
-    </div>
-  )
-}
-
-const nodeTypes = { device: DeviceNodeView, submap: SubmapNodeView, cloud: CloudNodeView, label: LabelNodeView, point: PointNodeView }
+const nodeTypes = { device: DeviceNodeView, submap: SubmapNodeView, cloud: ShapeNodeView, label: ShapeNodeView, point: ShapeNodeView }
 
 // Legenda dei tipi di tratta usati nella mappa, più gli stati.
 function Legend({ types, used }: { types: LinkType[]; used: Set<number> }) {
@@ -175,9 +153,6 @@ export function LineSample({ color, style, width }: { color: string; style: stri
     </svg>
   )
 }
-
-// Tipi di collegamento disegnati tratteggiati (radio).
-const wirelessKinds = new Set(['point to point', 'wireless'])
 
 export default function MapPage() {
   return (
@@ -283,11 +258,9 @@ function MapEditor() {
       // Nuvole ed etichette non hanno uno stato: contano solo i dispositivi
       // (e le sottomappe) alle estremità.
       const kindOf = (id: number) => map.nodes.find(n => n.id === id)?.kind
-      const ends = [l.node_a, l.node_b]
+      const st = linkStatus([l.node_a, l.node_b]
         .filter(id => { const k = kindOf(id); return k === 'device' || k === 'submap' })
-        .map(id => nodeStatus.get(String(id)))
-      const st = ends.includes('down') ? 'down' : ends.includes('unreachable') ? 'unreachable'
-        : ends.length > 0 && ends.every(s => s === 'up') ? 'up' : 'unknown'
+        .map(id => nodeStatus.get(String(id))))
       const traffic = l.rx_bps != null || l.tx_bps != null ? `↓ ${formatBps(l.rx_bps)}  ↑ ${formatBps(l.tx_bps)}` : ''
       const label = [l.label, traffic].filter(Boolean).join('  ·  ') || undefined
       // Colore e tratto dal tipo di tratta; se un'estremità è giù il collegamento diventa rosso.

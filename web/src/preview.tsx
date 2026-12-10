@@ -66,6 +66,15 @@ export function HealthLine({ h }: { h?: Health }) {
 }
 
 // Qualità di un ponte radio, per le etichette dei collegamenti.
+// Tipi di collegamento disegnati tratteggiati (radio).
+export const wirelessKinds = new Set(['point to point', 'wireless'])
+
+// Stato di un collegamento dalle sue estremità: giù se una è giù.
+export function linkStatus(ends: (Status | undefined)[]): Status {
+  return ends.includes('down') ? 'down' : ends.includes('unreachable') ? 'unreachable'
+    : ends.length > 0 && ends.every(s => s === 'up') ? 'up' : 'unknown'
+}
+
 export function linkQuality(m?: Metrics): string | null {
   if (!m) return null
   const parts: string[] = []
