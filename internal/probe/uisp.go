@@ -42,6 +42,9 @@ func (u *UISP) Probe(ctx context.Context, p store.ProbeSpec) Result {
 	add("temperature_c", d.Overview.Temperature)
 	add("wireless.capacity_down_bps", d.Overview.CapDown)
 	add("wireless.capacity_up_bps", d.Overview.CapUp)
+	rx, tx := d.Traffic()
+	add("traffic.rx_bps", rx)
+	add("traffic.tx_bps", tx)
 	if d.IsAP() {
 		add("wireless.clients", d.Overview.Stations)
 	}

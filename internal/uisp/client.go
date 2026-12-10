@@ -47,6 +47,18 @@ type Device struct {
 		CapDown      *float64 `json:"downlinkCapacity"` // capacità del link radio, bit/s
 		CapUp        *float64 `json:"uplinkCapacity"`
 	} `json:"overview"`
+	// Interfacce (con ?withInterfaces=true): solo nome, tipo e velocità
+	// attuale in bit/s. Gli altri campi (anche la chiave Wi-Fi) non si leggono.
+	Interfaces []struct {
+		Identification struct {
+			Name string `json:"name"`
+			Type string `json:"type"` // wlan, eth, br, ...
+		} `json:"identification"`
+		Statistics *struct {
+			RxRate *float64 `json:"rxrate"`
+			TxRate *float64 `json:"txrate"`
+		} `json:"statistics"`
+	} `json:"interfaces"`
 	Attributes struct {
 		SSID     string `json:"ssid"`
 		APDevice *struct {
@@ -58,6 +70,19 @@ type Device struct {
 
 // IsAP dice se il dispositivo è un access point (anche lato AP di un ponte).
 func (d Device) IsAP() bool { return strings.HasPrefix(d.Overview.WirelessMode, "ap") }
+
+// Traffic è il traffico attuale (bit/s) della radio del dispositivo, o della
+// prima porta di rete se non ha radio: ricevuto e trasmesso.
+func (d Device) Traffic() (rx, tx *float64) {
+	for _, typ := range []string{"wlan", "eth"} {
+		for _, i := range d.Interfaces {
+			if i.Identification.Type == typ && i.Statistics != nil && i.Statistics.RxRate != nil {
+				return i.Statistics.RxRate, i.Statistics.TxRate
+			}
+		}
+	}
+	return nil, nil
+}
 
 // Pending dice se il dispositivo è nell'elenco "Pending Adoption" di UISP:
 // UISP lo marca authorized=false (stato di solito "disconnected"), oppure ha
@@ -186,7 +211,7 @@ func Devices(ctx context.Context, c Config) ([]Device, error) {
 	if c.URL == "" || c.Token == "" {
 		return nil, fmt.Errorf("indirizzo e token UISP sono obbligatori")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.URL, "/")+"/nms/api/v2.1/devices", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.URL, "/")+"/nms/api/v2.1/devices?withInterfaces=true", nil)
 	if err != nil {
 		return nil, fmt.Errorf("indirizzo UISP non valido: %w", err)
 	}

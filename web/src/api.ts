@@ -57,6 +57,7 @@ export interface LinkType { id: number; key: string | null; name: string; color:
 export interface MapLink {
   id: number; node_a: number; node_b: number; kind: string | null; type_id: number | null; label: string | null
   probe_id: number | null; iface: string | null; rx_bps: number | null; tx_bps: number | null
+  cap_bps: number | null; traffic_of: string | null
 }
 
 export interface DudeDevRow { name: string; address: string; kind: string; result: string; existing?: string; map?: string }

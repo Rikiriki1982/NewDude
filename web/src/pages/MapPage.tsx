@@ -88,7 +88,7 @@ function DeviceNodeView({ data, selected }: NodeProps<DeviceNode>) {
     <div className={`map-node ${data.status} ${selected ? 'selected' : ''}`}>
       <Handles />
       <span className={`dot ${data.status}`} />
-      <HwIcon hw={hwOf({ ...data.src, kind: data.src.device_kind })} size={16} />
+      <HwIcon hw={hwOf({ ...data.src, kind: data.src.device_kind })} size={24} />
       <div>
         <div className="map-node-name">{data.name}</div>
         <div className="map-node-addr">{data.address}</div>
@@ -263,15 +263,21 @@ function MapEditor() {
       const st = linkStatus([l.node_a, l.node_b]
         .filter(id => { const k = kindOf(id); return k === 'device' || k === 'submap' })
         .map(id => nodeStatus.get(String(id))))
-      const traffic = l.rx_bps != null || l.tx_bps != null ? `↓ ${formatBps(l.rx_bps)}  ↑ ${formatBps(l.tx_bps)}` : ''
+      // Traffico: la linea si ingrossa col traffico (1 Mbps +1, 100 Mbps +3) e
+      // diventa gialla/arancione oltre il 50%/80% della capacità della radio.
+      const has = l.rx_bps != null || l.tx_bps != null
+      const util = l.cap_bps && l.rx_bps != null ? l.rx_bps / l.cap_bps : 0
+      const traffic = has ? `↓ ${formatBps(l.rx_bps)}${util ? ` (${Math.round(util * 100)}%)` : ''}  ↑ ${formatBps(l.tx_bps)}` : ''
       const label = [l.label, traffic].filter(Boolean).join('  ·  ') || undefined
+      const extra = has ? Math.min(4, Math.log10(1 + Math.max(l.rx_bps ?? 0, l.tx_bps ?? 0) / 1e5)) : 0
+      const loadColor = util > 0.8 ? '#f0883e' : util > 0.5 ? '#d29922' : undefined
       // Colore e tratto dal tipo di tratta; se un'estremità è giù il collegamento diventa rosso.
       const t = l.type_id != null ? typeById.get(l.type_id) : undefined
+      const stroke = st === 'down' ? 'var(--down)' : st === 'unreachable' ? 'var(--unreachable)' : loadColor ?? t?.color
       const style = t ? {
-        stroke: st === 'down' ? 'var(--down)' : st === 'unreachable' ? 'var(--unreachable)' : t.color,
-        strokeWidth: t.width, strokeDasharray: st === 'down' && t.style === 'solid' ? dashOf('dashed', t.width) : dashOf(t.style, t.width),
+        stroke, strokeWidth: t.width + extra, strokeDasharray: st === 'down' && t.style === 'solid' ? dashOf('dashed', t.width) : dashOf(t.style, t.width),
         strokeLinecap: 'round' as const,
-      } : undefined
+      } : has ? { stroke, strokeWidth: 2 + extra } : undefined
       // Collega i lati dei due nodi che si guardano, distribuendo i punti lungo il lato.
       const sh = spread.handle(String(l.id), 'a'), th = spread.handle(String(l.id), 'b')
       return {
