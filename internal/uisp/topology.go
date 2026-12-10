@@ -109,22 +109,17 @@ func buildMaps(ctx context.Context, tx pgx.Tx, integ int64, devs []Device, ids m
 
 		// Nodi già presenti: le loro posizioni non si toccano.
 		have := map[int64]node{}
-		rows, qerr := tx.Query(ctx, `SELECT device_id,id,x,y FROM map_nodes WHERE map_id=$1 AND device_id IS NOT NULL`, mapID)
-		if qerr != nil {
-			return maps, links, qerr
-		}
+		rows, _ := tx.Query(ctx, `SELECT device_id,id,x,y FROM map_nodes WHERE map_id=$1 AND device_id IS NOT NULL`, mapID)
 		maxX := math.Inf(-1)
-		for rows.Next() {
-			var dev int64
-			var n node
-			if err = rows.Scan(&dev, &n.id, &n.x, &n.y); err != nil {
-				rows.Close()
-				return
-			}
+		var dev int64
+		var n node
+		if _, err = pgx.ForEachRow(rows, []any{&dev, &n.id, &n.x, &n.y}, func() error {
 			have[dev] = n
 			maxX = math.Max(maxX, n.x)
+			return nil
+		}); err != nil {
+			return
 		}
-		rows.Close()
 		cursor := 0.0
 		if len(have) > 0 {
 			cursor = maxX + 300

@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strconv"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Dipendenze: ogni dispositivo ha un "padre", il dispositivo da cui dipende
@@ -123,21 +125,18 @@ func (s *Server) RecomputeParents(ctx context.Context) (int, error) {
 		ids = append(ids, c)
 		pars = append(pars, p)
 	}
-	tx, err := s.st.Pool.Begin(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `UPDATE devices SET parent_id=NULL WHERE NOT parent_manual AND parent_id IS NOT NULL
-		AND NOT (id = ANY($1))`, ids); err != nil {
-		return 0, err
-	}
-	tag, err := tx.Exec(ctx, `UPDATE devices d SET parent_id=x.p FROM unnest($1::bigint[], $2::bigint[]) AS x(c, p)
-		WHERE d.id=x.c AND NOT d.parent_manual AND d.parent_id IS DISTINCT FROM x.p`, ids, pars)
-	if err != nil {
-		return 0, err
-	}
-	return int(tag.RowsAffected()), tx.Commit(ctx)
+	var n int
+	err = pgx.BeginFunc(ctx, s.st.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE devices SET parent_id=NULL WHERE NOT parent_manual AND parent_id IS NOT NULL
+			AND NOT (id = ANY($1))`, ids); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE devices d SET parent_id=x.p FROM unnest($1::bigint[], $2::bigint[]) AS x(c, p)
+			WHERE d.id=x.c AND NOT d.parent_manual AND d.parent_id IS DISTINCT FROM x.p`, ids, pars)
+		n = int(tag.RowsAffected())
+		return err
+	})
+	return n, err
 }
 
 // runParents ricalcola i padri ogni pochi minuti (le mappe cambiano).
@@ -196,15 +195,13 @@ func (s *Server) setRoot(w http.ResponseWriter, r *http.Request) {
 	}
 	v, _ := json.Marshal(in.DeviceID)
 	if _, err := s.st.Pool.Exec(r.Context(), `INSERT INTO settings(key,value) VALUES($1,$2)
-		ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, rootSetting, v); err != nil {
-		s.internal(w, err)
+		ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, rootSetting, v); s.failed(w, err) {
 		return
 	}
 	if in.DeviceID == 0 {
 		s.st.Pool.Exec(r.Context(), `UPDATE devices SET parent_id=NULL WHERE NOT parent_manual`)
 	}
-	if _, err := s.RecomputeParents(r.Context()); err != nil {
-		s.internal(w, err)
+	if _, err := s.RecomputeParents(r.Context()); s.failed(w, err) {
 		return
 	}
 	s.getRoot(w, r)
@@ -240,8 +237,7 @@ func (s *Server) setParent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if _, err := s.st.Pool.Exec(r.Context(), `UPDATE devices SET parent_id=$2, parent_manual=$3 WHERE id=$1`,
-		id, in.ParentID, !in.Auto); err != nil {
-		s.internal(w, err)
+		id, in.ParentID, !in.Auto); s.failed(w, err) {
 		return
 	}
 	if in.Auto {
@@ -252,12 +248,12 @@ func (s *Server) setParent(w http.ResponseWriter, r *http.Request) {
 
 // parentInfo: da chi dipende un dispositivo e quanti ne ha a valle.
 type parentInfo struct {
-	ParentID   *int64  `json:"parent_id"`
-	ParentName *string `json:"parent_name"`
-	Manual     bool    `json:"parent_manual"`
-	Below      int     `json:"below"`      // dispositivi a valle (tutti i livelli)
-	BelowDown  int     `json:"below_down"` // di questi, quanti non rispondono
-	Path       []string `json:"path"`      // dal gateway a questo dispositivo
+	ParentID   *int64   `json:"parent_id"`
+	ParentName *string  `json:"parent_name"`
+	Manual     bool     `json:"parent_manual"`
+	Below      int      `json:"below"`      // dispositivi a valle (tutti i livelli)
+	BelowDown  int      `json:"below_down"` // di questi, quanti non rispondono
+	Path       []string `json:"path"`       // dal gateway a questo dispositivo
 }
 
 func (s *Server) parentOf(ctx context.Context, id int64) (parentInfo, error) {
@@ -272,21 +268,12 @@ func (s *Server) parentOf(ctx context.Context, id int64) (parentInfo, error) {
 	if err != nil {
 		return p, err
 	}
-	rows, err := s.st.Pool.Query(ctx, `WITH RECURSIVE up(id, depth) AS (
+	rows, _ := s.st.Pool.Query(ctx, `WITH RECURSIVE up(id, depth) AS (
 		SELECT $1::bigint, 0 UNION ALL
 		SELECT d.parent_id, up.depth+1 FROM up JOIN devices d ON d.id=up.id WHERE d.parent_id IS NOT NULL AND up.depth < 64)
 		SELECT d.name FROM up JOIN devices d ON d.id=up.id ORDER BY up.depth DESC`, id)
-	if err != nil {
-		return p, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var n string
-		rows.Scan(&n)
-		p.Path = append(p.Path, n)
-	}
-	if len(p.Path) <= 1 {
+	if p.Path, err = pgx.CollectRows(rows, pgx.RowTo[string]); len(p.Path) <= 1 {
 		p.Path = nil
 	}
-	return p, rows.Err()
+	return p, err
 }

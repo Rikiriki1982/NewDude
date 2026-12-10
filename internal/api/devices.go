@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type device struct {
@@ -90,31 +92,19 @@ func scanDevice(row pgx.Row) (device, error) {
 // nell'archivio.
 func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 	archived := r.URL.Query().Get("archived") == "1"
-	rows, err := s.st.Pool.Query(r.Context(), `WITH st(id,status) AS (`+deviceStatusSQL+`)
+	rows, _ := s.st.Pool.Query(r.Context(), `WITH st(id,status) AS (`+deviceStatusSQL+`)
 		SELECT `+deviceCols+` FROM devices d LEFT JOIN st ON st.id=d.id
 		WHERE (d.archived_at IS NOT NULL) = $1 ORDER BY d.name`, archived)
-	if err != nil {
-		s.internal(w, err)
+	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (device, error) { return scanDevice(r) })
+	if s.failed(w, err) {
 		return
 	}
-	defer rows.Close()
-	out := []device{}
-	for rows.Next() {
-		d, err := scanDevice(rows)
-		if err != nil {
-			s.internal(w, err)
-			return
-		}
-		out = append(out, d)
-	}
-	rows.Close()
 	ids := make([]int64, len(out))
 	for i, d := range out {
 		ids[i] = d.ID
 	}
 	dm, err := s.deviceMaps(r.Context(), ids)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	for i := range out {
@@ -130,26 +120,15 @@ func (s *Server) getDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	d, err := scanDevice(s.st.Pool.QueryRow(r.Context(), `WITH st(id,status) AS (`+deviceStatusSQL+`)
 		SELECT `+deviceCols+` FROM devices d LEFT JOIN st ON st.id=d.id WHERE d.id=$1`, id))
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
-	rows, err := s.st.Pool.Query(r.Context(), `SELECT p.id,p.kind,p.port,p.interval_s,p.timeout_ms,p.enabled,
+	rows, _ := s.st.Pool.Query(r.Context(), `SELECT p.id,p.kind,p.port,p.interval_s,p.timeout_ms,p.enabled,
 		COALESCE(s.status,'unknown'),s.message,s.checked_at,s.changed_at
 		FROM probes p LEFT JOIN probe_state s ON s.probe_id=p.id WHERE p.device_id=$1 ORDER BY p.id`, id)
-	if err != nil {
-		s.internal(w, err)
+	probes, err := pgx.CollectRows(rows, pgx.RowToStructByPos[probeOut])
+	if s.failed(w, err) {
 		return
-	}
-	defer rows.Close()
-	probes := []probeOut{}
-	for rows.Next() {
-		var p probeOut
-		if err := rows.Scan(&p.ID, &p.Kind, &p.Port, &p.Interval, &p.Timeout, &p.Enabled, &p.Status, &p.Message, &p.CheckedAt, &p.ChangedAt); err != nil {
-			s.internal(w, err)
-			return
-		}
-		probes = append(probes, p)
 	}
 	reply(w, map[string]any{"device": d, "probes": probes})
 }
@@ -203,19 +182,11 @@ func (s *Server) createDevice(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, msg)
 		return
 	}
-	tx, err := s.st.Pool.Begin(r.Context())
-	if err != nil {
-		s.internal(w, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	id, err := s.insertDevice(r.Context(), tx, in)
-	if err != nil {
-		s.internal(w, err)
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.internal(w, err)
+	var id int64
+	if err := pgx.BeginFunc(r.Context(), s.st.Pool, func(tx pgx.Tx) (err error) {
+		id, err = s.insertDevice(r.Context(), tx, in)
+		return err
+	}); s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusCreated)
@@ -275,20 +246,17 @@ func (s *Server) updateDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pass, err := s.seal(in.APIPass)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	comm, err := s.seal(in.SNMPCommunity)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	tag, err := s.st.Pool.Exec(r.Context(), `UPDATE devices SET name=$2,address=$3,kind=$4,api_user=$5,api_scheme=$6,api_port=$7,
 		api_pass=COALESCE($8,api_pass), snmp_community=COALESCE($9,snmp_community) WHERE id=$1`,
 		id, in.Name, in.Address, in.Kind, in.APIUser, in.APIScheme, in.APIPort, pass, comm)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	if tag.RowsAffected() == 0 {
@@ -304,25 +272,16 @@ func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	tx, err := s.st.Pool.Begin(ctx)
-	if err != nil {
-		s.internal(w, err)
-		return
-	}
-	defer tx.Rollback(ctx)
-	// Un dispositivo UISP eliminato non deve tornare alla prossima sincronizzazione.
-	if _, err := tx.Exec(ctx, `INSERT INTO dismissed(integration_id,kind,key,name)
-		SELECT integration_id,'device',external_id,name FROM devices
-		WHERE id=$1 AND integration_id IS NOT NULL AND external_id IS NOT NULL ON CONFLICT DO NOTHING`, id); err != nil {
-		s.internal(w, err)
-		return
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM devices WHERE id=$1`, id); err != nil {
-		s.internal(w, err)
-		return
-	}
-	if err := tx.Commit(ctx); err != nil {
-		s.internal(w, err)
+	if err := pgx.BeginFunc(ctx, s.st.Pool, func(tx pgx.Tx) error {
+		// Un dispositivo UISP eliminato non deve tornare alla prossima sincronizzazione.
+		if _, err := tx.Exec(ctx, `INSERT INTO dismissed(integration_id,kind,key,name)
+			SELECT integration_id,'device',external_id,name FROM devices
+			WHERE id=$1 AND integration_id IS NOT NULL AND external_id IS NOT NULL ON CONFLICT DO NOTHING`, id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `DELETE FROM devices WHERE id=$1`, id)
+		return err
+	}); s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -361,8 +320,7 @@ func (s *Server) createProbe(w http.ResponseWriter, r *http.Request) {
 	}
 	var pid int64
 	if err := s.st.Pool.QueryRow(r.Context(), `INSERT INTO probes(device_id,kind,port,interval_s,timeout_ms) VALUES($1,$2,$3,$4,$5) RETURNING id`,
-		id, in.Kind, in.Port, in.Interval, in.Timeout).Scan(&pid); err != nil {
-		s.internal(w, err)
+		id, in.Kind, in.Port, in.Interval, in.Timeout).Scan(&pid); s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusCreated)
@@ -374,8 +332,7 @@ func (s *Server) deleteProbe(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := s.st.Pool.Exec(r.Context(), `DELETE FROM probes WHERE id=$1`, id); err != nil {
-		s.internal(w, err)
+	if _, err := s.st.Pool.Exec(r.Context(), `DELETE FROM probes WHERE id=$1`, id); s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -383,8 +340,7 @@ func (s *Server) deleteProbe(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	m, err := s.hub.snapshot(r.Context())
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	reply(w, m)
@@ -404,36 +360,14 @@ type eventOut struct {
 const eventSQL = `SELECT e.id,d.id,d.name,p.kind,e.old_status,e.new_status,e.message,e.at
 	FROM events e JOIN probes p ON p.id=e.probe_id JOIN devices d ON d.id=p.device_id`
 
-func scanEvents(rows pgx.Rows) ([]eventOut, error) {
-	defer rows.Close()
-	out := []eventOut{}
-	for rows.Next() {
-		var e eventOut
-		if err := rows.Scan(&e.ID, &e.DeviceID, &e.DeviceName, &e.ProbeKind, &e.OldStatus, &e.NewStatus, &e.Message, &e.At); err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
-}
-
 func (s *Server) listEvents(w http.ResponseWriter, r *http.Request) {
 	q := eventSQL + ` WHERE ($1 = 0 OR d.id = $1) AND e.old_status <> 'unknown' ORDER BY e.id DESC LIMIT 200`
 	dev := int64(0)
 	if v := r.URL.Query().Get("device"); v != "" {
 		dev, _ = parseInt(v)
 	}
-	rows, err := s.st.Pool.Query(r.Context(), q, dev)
-	if err != nil {
-		s.internal(w, err)
-		return
-	}
-	ev, err := scanEvents(rows)
-	if err != nil {
-		s.internal(w, err)
-		return
-	}
-	reply(w, ev)
+	rows, _ := s.st.Pool.Query(r.Context(), q, dev)
+	replyRows[eventOut](s, w, rows)
 }
 
 type discoveredOut struct {
@@ -450,24 +384,10 @@ type discoveredOut struct {
 }
 
 func (s *Server) listDiscovered(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.st.Pool.Query(r.Context(), `SELECT x.mac,x.address,x.identity,x.platform,x.version,x.board,x.interface,x.source,x.last_seen,
+	rows, _ := s.st.Pool.Query(r.Context(), `SELECT x.mac,x.address,x.identity,x.platform,x.version,x.board,x.interface,x.source,x.last_seen,
 		EXISTS(SELECT 1 FROM devices d WHERE d.mac=x.mac OR d.address=x.address)
 		FROM discovered x ORDER BY x.last_seen DESC`)
-	if err != nil {
-		s.internal(w, err)
-		return
-	}
-	defer rows.Close()
-	out := []discoveredOut{}
-	for rows.Next() {
-		var d discoveredOut
-		if err := rows.Scan(&d.MAC, &d.Address, &d.Identity, &d.Platform, &d.Version, &d.Board, &d.Interface, &d.Source, &d.LastSeen, &d.Known); err != nil {
-			s.internal(w, err)
-			return
-		}
-		out = append(out, d)
-	}
-	reply(w, out)
+	replyRows[discoveredOut](s, w, rows)
 }
 
 // adoptDiscovered trasforma un dispositivo scoperto in un dispositivo monitorato con sonda ping.
@@ -479,8 +399,7 @@ func (s *Server) adoptDiscovered(w http.ResponseWriter, r *http.Request) {
 		      SELECT COALESCE(NULLIF(identity,''),address), address, 'mikrotik', mac, board, version FROM x RETURNING id)
 		INSERT INTO probes(device_id,kind,interval_s) SELECT id,'ping',30 FROM d RETURNING device_id`,
 		strings.ToUpper(r.PathValue("mac"))).Scan(&id)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusCreated)
@@ -503,49 +422,31 @@ func (s *Server) bulkDevices(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "nessun dispositivo scelto")
 		return
 	}
-	ctx := r.Context()
-	tx, err := s.st.Pool.Begin(ctx)
-	if err != nil {
-		s.internal(w, err)
-		return
-	}
-	defer tx.Rollback(ctx)
-	var n int64
-	switch in.Action {
-	case "archive":
-		tag, err := tx.Exec(ctx, `UPDATE devices SET archived_at=now() WHERE id = ANY($1) AND archived_at IS NULL`, in.IDs)
-		if err != nil {
-			s.internal(w, err)
-			return
-		}
-		n = tag.RowsAffected()
-	case "restore":
-		tag, err := tx.Exec(ctx, `UPDATE devices SET archived_at=NULL WHERE id = ANY($1) AND archived_at IS NOT NULL`, in.IDs)
-		if err != nil {
-			s.internal(w, err)
-			return
-		}
-		n = tag.RowsAffected()
-	case "delete":
-		if _, err := tx.Exec(ctx, `INSERT INTO dismissed(integration_id,kind,key,name)
-			SELECT integration_id,'device',external_id,name FROM devices
-			WHERE id = ANY($1) AND integration_id IS NOT NULL AND external_id IS NOT NULL
-			ON CONFLICT DO NOTHING`, in.IDs); err != nil {
-			s.internal(w, err)
-			return
-		}
-		tag, err := tx.Exec(ctx, `DELETE FROM devices WHERE id = ANY($1)`, in.IDs)
-		if err != nil {
-			s.internal(w, err)
-			return
-		}
-		n = tag.RowsAffected()
-	default:
+	if in.Action != "archive" && in.Action != "restore" && in.Action != "delete" {
 		fail(w, http.StatusBadRequest, "azione non valida")
 		return
 	}
-	if err := tx.Commit(ctx); err != nil {
-		s.internal(w, err)
+	ctx := r.Context()
+	var n int64
+	if err := pgx.BeginFunc(ctx, s.st.Pool, func(tx pgx.Tx) (err error) {
+		var tag pgconn.CommandTag
+		switch in.Action {
+		case "archive":
+			tag, err = tx.Exec(ctx, `UPDATE devices SET archived_at=now() WHERE id = ANY($1) AND archived_at IS NULL`, in.IDs)
+		case "restore":
+			tag, err = tx.Exec(ctx, `UPDATE devices SET archived_at=NULL WHERE id = ANY($1) AND archived_at IS NOT NULL`, in.IDs)
+		case "delete":
+			if _, err := tx.Exec(ctx, `INSERT INTO dismissed(integration_id,kind,key,name)
+				SELECT integration_id,'device',external_id,name FROM devices
+				WHERE id = ANY($1) AND integration_id IS NOT NULL AND external_id IS NOT NULL
+				ON CONFLICT DO NOTHING`, in.IDs); err != nil {
+				return err
+			}
+			tag, err = tx.Exec(ctx, `DELETE FROM devices WHERE id = ANY($1)`, in.IDs)
+		}
+		n = tag.RowsAffected()
+		return err
+	}); s.failed(w, err) {
 		return
 	}
 	reply(w, map[string]int64{"changed": n})

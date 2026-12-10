@@ -123,37 +123,23 @@ func planDude(ctx context.Context, q querier, d *dude.Database) (*dudePlan, erro
 		name string
 	}
 	byAddr := map[string]existing{}
-	rows, err := q.Query(ctx, `SELECT id, name, lower(address) FROM devices`)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var e existing
-		var a string
-		if err := rows.Scan(&e.id, &e.name, &a); err != nil {
-			rows.Close()
-			return nil, err
-		}
+	rows, _ := q.Query(ctx, `SELECT id, name, lower(address) FROM devices`)
+	var e existing
+	var a string
+	if _, err := pgx.ForEachRow(rows, []any{&e.id, &e.name, &a}, func() error {
 		if _, dup := byAddr[a]; !dup {
 			byAddr[a] = e
 		}
-	}
-	rows.Close()
-
-	imported := map[string]bool{}
-	rows, err = q.Query(ctx, `SELECT source_key FROM maps WHERE source=$1`, dudeSource)
-	if err != nil {
+		return nil
+	}); err != nil {
 		return nil, err
 	}
-	for rows.Next() {
-		var k string
-		if err := rows.Scan(&k); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		imported[k] = true
+
+	imported := map[string]bool{}
+	rows, _ = q.Query(ctx, `SELECT source_key FROM maps WHERE source=$1`, dudeSource)
+	if _, err := pgx.ForEachRow(rows, []any{&a}, func() error { imported[a] = true; return nil }); err != nil {
+		return nil, err
 	}
-	rows.Close()
 
 	mapName := map[uint32]string{}
 	for _, m := range d.Maps {
@@ -235,8 +221,7 @@ func planDude(ctx context.Context, q querier, d *dude.Database) (*dudePlan, erro
 func (s *Server) uploadDude(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, dudeMaxUpload)
 	f, err := os.CreateTemp("", "newdude-dude-*.db")
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	path := f.Name()
@@ -257,8 +242,7 @@ func (s *Server) uploadDude(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, err := planDude(r.Context(), s.st.Pool, d)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	p.Token = putPending(d)
@@ -293,7 +277,7 @@ func (s *Server) applyDude(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		s.internal(w, err)
+		s.failed(w, err)
 		return
 	}
 	takePending(r.PathValue("token"), true)
@@ -396,26 +380,21 @@ func (s *Server) importDude(ctx context.Context, d *dude.Database, in dudeApplyI
 		mapID := mapIDs[dm]
 		bySource := map[string]int64{}
 		byDevice := map[int64]int64{}
-		rows, err := tx.Query(ctx, `SELECT id, source_key, device_id FROM map_nodes WHERE map_id=$1`, mapID)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var id int64
-			var sk *string
-			var dev *int64
-			if err := rows.Scan(&id, &sk, &dev); err != nil {
-				rows.Close()
-				return nil, err
-			}
+		rows, _ := tx.Query(ctx, `SELECT id, source_key, device_id FROM map_nodes WHERE map_id=$1`, mapID)
+		var id int64
+		var sk *string
+		var dev *int64
+		if _, err := pgx.ForEachRow(rows, []any{&id, &sk, &dev}, func() error {
 			if sk != nil {
 				bySource[*sk] = id
 			}
 			if dev != nil {
 				byDevice[*dev] = id
 			}
+			return nil
+		}); err != nil {
+			return nil, err
 		}
-		rows.Close()
 		for _, e := range els {
 			key := strconv.FormatUint(uint64(e.ID), 10)
 			if id, ok := bySource[key]; ok {

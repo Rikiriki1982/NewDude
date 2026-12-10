@@ -166,19 +166,11 @@ func upsert(ctx context.Context, st *store.Store, id int64, devs []Device) (Sync
 	defer tx.Rollback(ctx)
 	// Dispositivi e mappe eliminati a mano in NewDude: non si ricreano.
 	gone := map[string]bool{}
-	rows, err := tx.Query(ctx, `SELECT kind || ':' || key FROM dismissed WHERE integration_id=$1`, id)
-	if err != nil {
+	rows, _ := tx.Query(ctx, `SELECT kind || ':' || key FROM dismissed WHERE integration_id=$1`, id)
+	var k string
+	if _, err := pgx.ForEachRow(rows, []any{&k}, func() error { gone[k] = true; return nil }); err != nil {
 		return res, err
 	}
-	for rows.Next() {
-		var k string
-		if err := rows.Scan(&k); err != nil {
-			rows.Close()
-			return res, err
-		}
-		gone[k] = true
-	}
-	rows.Close()
 	ids := map[string]int64{} // id UISP -> id NewDude
 	now := time.Now()
 	for _, d := range devs {
@@ -208,16 +200,8 @@ func RunSyncer(ctx context.Context, st *store.Store, log *slog.Logger, every tim
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
-		rows, err := st.Pool.Query(ctx, `SELECT id FROM integrations WHERE enabled AND kind='uisp'`)
-		if err == nil {
-			var ids []int64
-			for rows.Next() {
-				var id int64
-				if rows.Scan(&id) == nil {
-					ids = append(ids, id)
-				}
-			}
-			rows.Close()
+		rows, _ := st.Pool.Query(ctx, `SELECT id FROM integrations WHERE enabled AND kind='uisp'`)
+		if ids, err := pgx.CollectRows(rows, pgx.RowTo[int64]); err == nil {
 			for _, id := range ids {
 				if r, err := Sync(ctx, st, id); err != nil {
 					log.Warn("sincronizzazione UISP", "integrazione", id, "err", err)

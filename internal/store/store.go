@@ -2,12 +2,12 @@
 package store
 
 import (
-	"strings"
 	"context"
 	"embed"
 	"fmt"
 	"io/fs"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -80,19 +80,13 @@ func (s *Store) migrate(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		tx, err := s.Pool.Begin(ctx)
-		if err != nil {
+		if err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, string(sql)); err != nil {
+				return fmt.Errorf("migrazione %s: %w", n, err)
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO schema_migrations(name) VALUES($1)`, n)
 			return err
-		}
-		if _, err := tx.Exec(ctx, string(sql)); err != nil {
-			tx.Rollback(ctx)
-			return fmt.Errorf("migrazione %s: %w", n, err)
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations(name) VALUES($1)`, n); err != nil {
-			tx.Rollback(ctx)
-			return err
-		}
-		if err := tx.Commit(ctx); err != nil {
+		}); err != nil {
 			return err
 		}
 	}
@@ -124,7 +118,7 @@ type ProbeSpec struct {
 }
 
 func (s *Store) LoadProbes(ctx context.Context) ([]ProbeSpec, error) {
-	rows, err := s.Pool.Query(ctx, `
+	rows, _ := s.Pool.Query(ctx, `
 		SELECT p.id, d.id, d.name, d.address, p.kind, COALESCE(p.port,0), p.interval_s, p.timeout_ms,
 		       COALESCE(d.api_user,''), COALESCE(d.api_pass,''), d.api_scheme, COALESCE(d.api_port,0),
 		       COALESCE(d.snmp_community,''),
@@ -133,19 +127,13 @@ func (s *Store) LoadProbes(ctx context.Context) ([]ProbeSpec, error) {
 		FROM probes p JOIN devices d ON d.id = p.device_id
 		LEFT JOIN integrations i ON i.id = d.integration_id
 		WHERE p.enabled AND d.archived_at IS NULL AND (i.id IS NULL OR i.enabled)`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	var out []ProbeSpec
-	for rows.Next() {
-		var p ProbeSpec
-		var iv, to int
-		if err := rows.Scan(&p.ID, &p.DeviceID, &p.DeviceName, &p.Address, &p.Kind, &p.Port, &iv, &to,
-			&p.APIUser, &p.APIPass, &p.APIScheme, &p.APIPort, &p.SNMPCommunity,
-			&p.ExternalID, &p.UISPURL, &p.UISPToken, &p.UISPInsecure); err != nil {
-			return nil, err
-		}
+	var r ProbeSpec
+	var iv, to int
+	_, err := pgx.ForEachRow(rows, []any{&r.ID, &r.DeviceID, &r.DeviceName, &r.Address, &r.Kind, &r.Port, &iv, &to,
+		&r.APIUser, &r.APIPass, &r.APIScheme, &r.APIPort, &r.SNMPCommunity,
+		&r.ExternalID, &r.UISPURL, &r.UISPToken, &r.UISPInsecure}, func() (err error) {
+		p := r
 		// Una credenziale illeggibile non blocca le altre sonde:
 		// la sonda risulterà "unknown" con il motivo.
 		if p.APIPass, err = s.Secrets.Open(p.APIPass); err != nil {
@@ -160,27 +148,19 @@ func (s *Store) LoadProbes(ctx context.Context) ([]ProbeSpec, error) {
 		p.Interval = time.Duration(iv) * time.Second
 		p.Timeout = time.Duration(to) * time.Millisecond
 		out = append(out, p)
-	}
-	return out, rows.Err()
+		return nil
+	})
+	return out, err
 }
 
 // LoadStates restituisce lo stato salvato di ogni sonda.
 func (s *Store) LoadStates(ctx context.Context) (map[int64]string, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT probe_id, status FROM probe_state`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+	rows, _ := s.Pool.Query(ctx, `SELECT probe_id, status FROM probe_state`)
 	out := map[int64]string{}
-	for rows.Next() {
-		var id int64
-		var st string
-		if err := rows.Scan(&id, &st); err != nil {
-			return nil, err
-		}
-		out[id] = st
-	}
-	return out, rows.Err()
+	var id int64
+	var st string
+	_, err := pgx.ForEachRow(rows, []any{&id, &st}, func() error { out[id] = st; return nil })
+	return out, err
 }
 
 // Metric è un singolo valore misurato.
@@ -258,22 +238,19 @@ type Neighbor struct {
 
 // WriteNeighbors sostituisce i vicini di un dispositivo con quelli appena letti.
 func (s *Store) WriteNeighbors(ctx context.Context, deviceID int64, ns []Neighbor) error {
-	tx, err := s.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `DELETE FROM neighbors WHERE device_id=$1`, deviceID); err != nil {
-		return err
-	}
-	for _, n := range ns {
-		if _, err := tx.Exec(ctx, `INSERT INTO neighbors(device_id,iface,mac,address,identity,platform,board)
-			VALUES($1,$2,$3,NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),NULLIF($7,''))
-			ON CONFLICT (device_id,iface,mac) DO UPDATE SET address=EXCLUDED.address, identity=EXCLUDED.identity,
-			platform=EXCLUDED.platform, board=EXCLUDED.board, seen_at=now()`,
-			deviceID, n.Iface, strings.ToUpper(n.MAC), n.Address, n.Identity, n.Platform, n.Board); err != nil {
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `DELETE FROM neighbors WHERE device_id=$1`, deviceID); err != nil {
 			return err
 		}
-	}
-	return tx.Commit(ctx)
+		for _, n := range ns {
+			if _, err := tx.Exec(ctx, `INSERT INTO neighbors(device_id,iface,mac,address,identity,platform,board)
+				VALUES($1,$2,$3,NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),NULLIF($7,''))
+				ON CONFLICT (device_id,iface,mac) DO UPDATE SET address=EXCLUDED.address, identity=EXCLUDED.identity,
+				platform=EXCLUDED.platform, board=EXCLUDED.board, seen_at=now()`,
+				deviceID, n.Iface, strings.ToUpper(n.MAC), n.Address, n.Identity, n.Platform, n.Board); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

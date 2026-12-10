@@ -111,8 +111,7 @@ func articulation(root string, nodes []*topoNode, edges []topoEdge) map[string]c
 // GET /api/topology/spof
 func (s *Server) topologySpof(w http.ResponseWriter, r *http.Request) {
 	root, err := s.rootDevice(r.Context())
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	if root == 0 {
@@ -120,8 +119,7 @@ func (s *Server) topologySpof(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	nodes, edges, err := s.buildTopology(r.Context())
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	// I collegamenti "di comodo" tra un dispositivo e la sede della sua mappa

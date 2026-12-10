@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Importazione di dispositivi da un elenco CSV (anche esportato da Excel).
@@ -22,8 +24,8 @@ import (
 
 type importIn struct {
 	CSV           string `json:"csv"`
-	Kind          string `json:"kind"`           // tipo predefinito: mikrotik o generic
-	APIUser       string `json:"api_user"`       // credenziali comuni, usate se la riga non le ha
+	Kind          string `json:"kind"`     // tipo predefinito: mikrotik o generic
+	APIUser       string `json:"api_user"` // credenziali comuni, usate se la riga non le ha
 	APIPass       string `json:"api_pass"`
 	APIScheme     string `json:"api_scheme"`
 	SNMPCommunity string `json:"snmp_community"`
@@ -230,21 +232,11 @@ func (s *Server) importDevices(w http.ResponseWriter, r *http.Request) {
 
 	// Duplicati: indirizzi già presenti in NewDude o ripetuti nell'elenco.
 	existing := map[string]bool{}
-	dbRows, err := s.st.Pool.Query(r.Context(), `SELECT lower(address) FROM devices`)
-	if err != nil {
-		s.internal(w, err)
+	dbRows, _ := s.st.Pool.Query(r.Context(), `SELECT lower(address) FROM devices`)
+	var a string
+	if _, err := pgx.ForEachRow(dbRows, []any{&a}, func() error { existing[a] = true; return nil }); s.failed(w, err) {
 		return
 	}
-	for dbRows.Next() {
-		var a string
-		if err := dbRows.Scan(&a); err != nil {
-			dbRows.Close()
-			s.internal(w, err)
-			return
-		}
-		existing[a] = true
-	}
-	dbRows.Close()
 	seen := map[string]int{}
 	for i := range rows {
 		if rows[i].Result != "nuovo" {
@@ -261,25 +253,18 @@ func (s *Server) importDevices(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !in.DryRun {
-		tx, err := s.st.Pool.Begin(r.Context())
-		if err != nil {
-			s.internal(w, err)
-			return
-		}
-		defer tx.Rollback(r.Context())
-		for i := range rows {
-			if rows[i].Result != "nuovo" {
-				continue
+		if err := pgx.BeginFunc(r.Context(), s.st.Pool, func(tx pgx.Tx) error {
+			for i := range rows {
+				if rows[i].Result == "nuovo" {
+					id, err := s.insertDevice(r.Context(), tx, rows[i].in)
+					if err != nil {
+						return err
+					}
+					rows[i].Result, rows[i].ID = "creato", id
+				}
 			}
-			id, err := s.insertDevice(r.Context(), tx, rows[i].in)
-			if err != nil {
-				s.internal(w, err)
-				return
-			}
-			rows[i].Result, rows[i].ID = "creato", id
-		}
-		if err := tx.Commit(r.Context()); err != nil {
-			s.internal(w, err)
+			return nil
+		}); s.failed(w, err) {
 			return
 		}
 	}

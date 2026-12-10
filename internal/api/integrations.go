@@ -25,25 +25,11 @@ type integrationOut struct {
 }
 
 func (s *Server) listIntegrations(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.st.Pool.Query(r.Context(), `SELECT i.id,i.kind,i.name,COALESCE(i.config->>'url',''),COALESCE(i.config->>'insecure_tls','')='true',
+	rows, _ := s.st.Pool.Query(r.Context(), `SELECT i.id,i.kind,i.name,COALESCE(i.config->>'url',''),COALESCE(i.config->>'insecure_tls','')='true',
 		COALESCE(i.config->>'token','')<>'', i.enabled, i.last_sync, i.last_error,
 		(SELECT count(*) FROM devices d WHERE d.integration_id=i.id)
 		FROM integrations i ORDER BY i.id`)
-	if err != nil {
-		s.internal(w, err)
-		return
-	}
-	defer rows.Close()
-	out := []integrationOut{}
-	for rows.Next() {
-		var o integrationOut
-		if err := rows.Scan(&o.ID, &o.Kind, &o.Name, &o.URL, &o.InsecureTLS, &o.HasToken, &o.Enabled, &o.LastSync, &o.LastError, &o.Devices); err != nil {
-			s.internal(w, err)
-			return
-		}
-		out = append(out, o)
-	}
-	reply(w, out)
+	replyRows[integrationOut](s, w, rows)
 }
 
 type integrationIn struct {
@@ -88,8 +74,7 @@ func (s *Server) saveIntegration(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(in.Token) != "" {
 		enc, err := s.st.Secrets.Seal(strings.TrimSpace(in.Token))
-		if err != nil {
-			s.internal(w, err)
+		if s.failed(w, err) {
 			return
 		}
 		cfg["token"] = enc
@@ -110,8 +95,7 @@ func (s *Server) saveIntegration(w http.ResponseWriter, r *http.Request) {
 			                           ELSE jsonb_strip_nulls(jsonb_build_object('token', config->'token')) END
 			WHERE id=$1`, id, in.Name, raw, enabled)
 	}
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	// Prima sincronizzazione subito, così l'utente vede l'esito.
@@ -146,8 +130,7 @@ func (s *Server) deleteIntegration(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := s.st.Pool.Exec(r.Context(), `DELETE FROM integrations WHERE id=$1`, id); err != nil {
-		s.internal(w, err)
+	if _, err := s.st.Pool.Exec(r.Context(), `DELETE FROM integrations WHERE id=$1`, id); s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

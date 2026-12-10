@@ -9,7 +9,7 @@ import { Link } from 'react-router-dom'
 import { api, type SpofItem, type Status, type Topology, type TopologyDiff, type TopoNode } from '../api'
 import { useLive } from '../live'
 import { useIsAdmin } from '../App'
-import { ContextMenu, deviceMenu, HealthLine, linkQuality, PreviewCard, RemotePreview, type MenuItem } from '../preview'
+import { ContextMenu, deviceMenu, HealthLine, linkQuality, linkStatus, PreviewCard, RemotePreview, wirelessKinds, type MenuItem } from '../preview'
 
 // Percorso: tutta la rete (tutte le mappe unite) disposta ad albero a partire
 // da un dispositivo o da un sito. Serve a seguire l'instradamento: da
@@ -18,7 +18,6 @@ import { ContextMenu, deviceMenu, HealthLine, linkQuality, PreviewCard, RemotePr
 type PNodeData = { t: TopoNode; status: Status; hidden: number; root: boolean; onPath: boolean; isolates?: number }
 type PNode = Node<PNodeData>
 
-const wirelessKinds = new Set(['point to point', 'wireless'])
 const COL = 290, ROW = 62
 
 function PathNodeView({ data }: NodeProps<PNode>) {
@@ -204,10 +203,7 @@ function PathView() {
       // Verso destra: dal livello più basso al più alto.
       const [s, t] = (bfs.level.get(e.a)! <= bfs.level.get(e.b)!) ? [e.a, e.b] : [e.b, e.a]
       const sa = byId.get(s), ta = byId.get(t)
-      const stS = sa?.device_id != null ? (status[sa.device_id] ?? sa.status) : 'unknown'
-      const stT = ta?.device_id != null ? (status[ta.device_id] ?? ta.status) : 'unknown'
-      const st = stS === 'down' || stT === 'down' ? 'down' : stS === 'unreachable' || stT === 'unreachable' ? 'unreachable'
-        : stS === 'up' && stT === 'up' ? 'up' : 'unknown'
+      const st = linkStatus([sa, ta].map(n => n?.device_id != null ? (status[n.device_id] ?? n.status) : 'unknown'))
       const q = linkQuality(sa?.metrics?.['wireless.signal_dbm'] != null || sa?.metrics?.['wireless.capacity_down_bps'] != null ? sa?.metrics : ta?.metrics)
       const isRadio = (e.kind && wirelessKinds.has(e.kind)) || q != null
       const onPath = path.has(e.a) && path.has(e.b) && tree
