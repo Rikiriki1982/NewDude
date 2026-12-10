@@ -12,24 +12,12 @@ import (
 const minPassword = 8
 
 func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.st.Pool.Query(r.Context(), `SELECT id,email,role,created_at FROM users ORDER BY email`)
-	if s.failed(w, err) {
-		return
-	}
-	defer rows.Close()
 	type u struct {
 		user
 		Created time.Time `json:"created_at"`
 	}
-	out := []u{}
-	for rows.Next() {
-		var x u
-		if err := rows.Scan(&x.ID, &x.Email, &x.Role, &x.Created); s.failed(w, err) {
-			return
-		}
-		out = append(out, x)
-	}
-	reply(w, out)
+	rows, _ := s.st.Pool.Query(r.Context(), `SELECT id,email,role,created_at FROM users ORDER BY email`)
+	replyRows[u](s, w, rows)
 }
 
 func validRole(r string) bool { return r == "admin" || r == "viewer" }

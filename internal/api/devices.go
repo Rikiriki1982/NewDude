@@ -90,22 +90,13 @@ func scanDevice(row pgx.Row) (device, error) {
 // nell'archivio.
 func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 	archived := r.URL.Query().Get("archived") == "1"
-	rows, err := s.st.Pool.Query(r.Context(), `WITH st(id,status) AS (`+deviceStatusSQL+`)
+	rows, _ := s.st.Pool.Query(r.Context(), `WITH st(id,status) AS (`+deviceStatusSQL+`)
 		SELECT `+deviceCols+` FROM devices d LEFT JOIN st ON st.id=d.id
 		WHERE (d.archived_at IS NOT NULL) = $1 ORDER BY d.name`, archived)
+	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (device, error) { return scanDevice(r) })
 	if s.failed(w, err) {
 		return
 	}
-	defer rows.Close()
-	out := []device{}
-	for rows.Next() {
-		d, err := scanDevice(rows)
-		if s.failed(w, err) {
-			return
-		}
-		out = append(out, d)
-	}
-	rows.Close()
 	ids := make([]int64, len(out))
 	for i, d := range out {
 		ids[i] = d.ID
@@ -130,20 +121,12 @@ func (s *Server) getDevice(w http.ResponseWriter, r *http.Request) {
 	if s.failed(w, err) {
 		return
 	}
-	rows, err := s.st.Pool.Query(r.Context(), `SELECT p.id,p.kind,p.port,p.interval_s,p.timeout_ms,p.enabled,
+	rows, _ := s.st.Pool.Query(r.Context(), `SELECT p.id,p.kind,p.port,p.interval_s,p.timeout_ms,p.enabled,
 		COALESCE(s.status,'unknown'),s.message,s.checked_at,s.changed_at
 		FROM probes p LEFT JOIN probe_state s ON s.probe_id=p.id WHERE p.device_id=$1 ORDER BY p.id`, id)
+	probes, err := pgx.CollectRows(rows, pgx.RowToStructByPos[probeOut])
 	if s.failed(w, err) {
 		return
-	}
-	defer rows.Close()
-	probes := []probeOut{}
-	for rows.Next() {
-		var p probeOut
-		if err := rows.Scan(&p.ID, &p.Kind, &p.Port, &p.Interval, &p.Timeout, &p.Enabled, &p.Status, &p.Message, &p.CheckedAt, &p.ChangedAt); s.failed(w, err) {
-			return
-		}
-		probes = append(probes, p)
 	}
 	reply(w, map[string]any{"device": d, "probes": probes})
 }
@@ -385,34 +368,14 @@ type eventOut struct {
 const eventSQL = `SELECT e.id,d.id,d.name,p.kind,e.old_status,e.new_status,e.message,e.at
 	FROM events e JOIN probes p ON p.id=e.probe_id JOIN devices d ON d.id=p.device_id`
 
-func scanEvents(rows pgx.Rows) ([]eventOut, error) {
-	defer rows.Close()
-	out := []eventOut{}
-	for rows.Next() {
-		var e eventOut
-		if err := rows.Scan(&e.ID, &e.DeviceID, &e.DeviceName, &e.ProbeKind, &e.OldStatus, &e.NewStatus, &e.Message, &e.At); err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
-}
-
 func (s *Server) listEvents(w http.ResponseWriter, r *http.Request) {
 	q := eventSQL + ` WHERE ($1 = 0 OR d.id = $1) AND e.old_status <> 'unknown' ORDER BY e.id DESC LIMIT 200`
 	dev := int64(0)
 	if v := r.URL.Query().Get("device"); v != "" {
 		dev, _ = parseInt(v)
 	}
-	rows, err := s.st.Pool.Query(r.Context(), q, dev)
-	if s.failed(w, err) {
-		return
-	}
-	ev, err := scanEvents(rows)
-	if s.failed(w, err) {
-		return
-	}
-	reply(w, ev)
+	rows, _ := s.st.Pool.Query(r.Context(), q, dev)
+	replyRows[eventOut](s, w, rows)
 }
 
 type discoveredOut struct {
@@ -429,22 +392,10 @@ type discoveredOut struct {
 }
 
 func (s *Server) listDiscovered(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.st.Pool.Query(r.Context(), `SELECT x.mac,x.address,x.identity,x.platform,x.version,x.board,x.interface,x.source,x.last_seen,
+	rows, _ := s.st.Pool.Query(r.Context(), `SELECT x.mac,x.address,x.identity,x.platform,x.version,x.board,x.interface,x.source,x.last_seen,
 		EXISTS(SELECT 1 FROM devices d WHERE d.mac=x.mac OR d.address=x.address)
 		FROM discovered x ORDER BY x.last_seen DESC`)
-	if s.failed(w, err) {
-		return
-	}
-	defer rows.Close()
-	out := []discoveredOut{}
-	for rows.Next() {
-		var d discoveredOut
-		if err := rows.Scan(&d.MAC, &d.Address, &d.Identity, &d.Platform, &d.Version, &d.Board, &d.Interface, &d.Source, &d.LastSeen, &d.Known); s.failed(w, err) {
-			return
-		}
-		out = append(out, d)
-	}
-	reply(w, out)
+	replyRows[discoveredOut](s, w, rows)
 }
 
 // adoptDiscovered trasforma un dispositivo scoperto in un dispositivo monitorato con sonda ping.

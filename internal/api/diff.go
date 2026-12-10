@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Confronto tra le mappe (disegnate, anche importate dal Dude) e la rete reale
@@ -44,46 +46,35 @@ func (s *Server) topologyDiff(w http.ResponseWriter, r *http.Request) {
 	}
 	devs := map[int64]dv{}
 	byAddr, byMAC, byName := map[string]int64{}, map[string]int64{}, map[string]int64{}
-	rows, err := s.st.Pool.Query(ctx, `SELECT id, name, lower(address), upper(COALESCE(mac,'')) FROM devices`)
-	if s.failed(w, err) {
-		return
-	}
-	for rows.Next() {
-		var d dv
-		if err := rows.Scan(&d.id, &d.name, &d.addr, &d.mac); err != nil {
-			rows.Close()
-			s.failed(w, err)
-			return
-		}
+	rows, _ := s.st.Pool.Query(ctx, `SELECT id, name, lower(address), upper(COALESCE(mac,'')) FROM devices`)
+	var d dv
+	_, err := pgx.ForEachRow(rows, []any{&d.id, &d.name, &d.addr, &d.mac}, func() error {
 		devs[d.id] = d
 		byAddr[d.addr] = d.id
 		if d.mac != "" {
 			byMAC[d.mac] = d.id
 		}
 		byName[strings.ToLower(d.name)] = d.id
+		return nil
+	})
+	if s.failed(w, err) {
+		return
 	}
-	rows.Close()
 
 	type nb struct {
 		dev                                      int64
 		iface, mac, addr, identity, platf, board string
 	}
 	var nbs []nb
-	rows, err = s.st.Pool.Query(ctx, `SELECT device_id, iface, mac, COALESCE(address,''), COALESCE(identity,''),
+	var n nb
+	rows, _ = s.st.Pool.Query(ctx, `SELECT device_id, iface, mac, COALESCE(address,''), COALESCE(identity,''),
 		COALESCE(platform,''), COALESCE(board,'') FROM neighbors WHERE seen_at > now() - interval '1 day'`)
-	if s.failed(w, err) {
+	if _, err := pgx.ForEachRow(rows, []any{&n.dev, &n.iface, &n.mac, &n.addr, &n.identity, &n.platf, &n.board}, func() error {
+		nbs = append(nbs, n)
+		return nil
+	}); s.failed(w, err) {
 		return
 	}
-	for rows.Next() {
-		var n nb
-		if err := rows.Scan(&n.dev, &n.iface, &n.mac, &n.addr, &n.identity, &n.platf, &n.board); err != nil {
-			rows.Close()
-			s.failed(w, err)
-			return
-		}
-		nbs = append(nbs, n)
-	}
-	rows.Close()
 
 	withData := map[int64]bool{}
 	sees := map[[2]int64]string{} // (chi vede, chi è visto) -> interfaccia

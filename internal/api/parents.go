@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strconv"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Dipendenze: ogni dispositivo ha un "padre", il dispositivo da cui dipende
@@ -269,21 +271,12 @@ func (s *Server) parentOf(ctx context.Context, id int64) (parentInfo, error) {
 	if err != nil {
 		return p, err
 	}
-	rows, err := s.st.Pool.Query(ctx, `WITH RECURSIVE up(id, depth) AS (
+	rows, _ := s.st.Pool.Query(ctx, `WITH RECURSIVE up(id, depth) AS (
 		SELECT $1::bigint, 0 UNION ALL
 		SELECT d.parent_id, up.depth+1 FROM up JOIN devices d ON d.id=up.id WHERE d.parent_id IS NOT NULL AND up.depth < 64)
 		SELECT d.name FROM up JOIN devices d ON d.id=up.id ORDER BY up.depth DESC`, id)
-	if err != nil {
-		return p, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var n string
-		rows.Scan(&n)
-		p.Path = append(p.Path, n)
-	}
-	if len(p.Path) <= 1 {
+	if p.Path, err = pgx.CollectRows(rows, pgx.RowTo[string]); len(p.Path) <= 1 {
 		p.Path = nil
 	}
-	return p, rows.Err()
+	return p, err
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/Rikiriki1982/newdude/internal/store"
 )
@@ -30,21 +31,12 @@ func newHub(st *store.Store, log *slog.Logger) *hub {
 }
 
 func (h *hub) snapshot(ctx context.Context) (map[int64]string, error) {
-	rows, err := h.st.Pool.Query(ctx, deviceStatusSQL)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+	rows, _ := h.st.Pool.Query(ctx, deviceStatusSQL)
 	out := map[int64]string{}
-	for rows.Next() {
-		var id int64
-		var st string
-		if err := rows.Scan(&id, &st); err != nil {
-			return nil, err
-		}
-		out[id] = st
-	}
-	return out, rows.Err()
+	var id int64
+	var st string
+	_, err := pgx.ForEachRow(rows, []any{&id, &st}, func() error { out[id] = st; return nil })
+	return out, err
 }
 
 func (h *hub) run(ctx context.Context) {
@@ -67,7 +59,7 @@ func (h *hub) run(ctx context.Context) {
 			h.log.Error("eventi live", "err", err)
 			continue
 		}
-		evs, err := scanEvents(rows)
+		evs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[eventOut])
 		if err != nil {
 			continue
 		}

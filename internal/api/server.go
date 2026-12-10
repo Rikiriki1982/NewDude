@@ -304,3 +304,10 @@ func pathID(w http.ResponseWriter, r *http.Request, name string) (int64, bool) {
 	}
 	return id, true
 }
+
+// replyRows risponde con tutte le righe, lette nei campi di T nell'ordine delle colonne.
+func replyRows[T any](s *Server, w http.ResponseWriter, rows pgx.Rows) {
+	if out, err := pgx.CollectRows(rows, pgx.RowToStructByPos[T]); !s.failed(w, err) {
+		reply(w, out)
+	}
+}

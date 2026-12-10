@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func parseInt(s string) (int64, error) { return strconv.ParseInt(s, 10, 64) }
@@ -52,18 +54,10 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 		sql = `SELECT floor(extract(epoch FROM time)/$4)::bigint*$4 AS t, avg(value)
 		FROM metrics WHERE probe_id=$1 AND name=$2 AND time >= $3 GROUP BY 1 ORDER BY 1`
 	}
-	rows, err := s.st.Pool.Query(r.Context(), sql, probeID, name, from, step)
+	rows, _ := s.st.Pool.Query(r.Context(), sql, probeID, name, from, step)
+	out, err := pgx.CollectRows(rows, pgx.RowToStructByPos[point])
 	if s.failed(w, err) {
 		return
-	}
-	defer rows.Close()
-	out := []point{}
-	for rows.Next() {
-		var p point
-		if err := rows.Scan(&p.T, &p.V); s.failed(w, err) {
-			return
-		}
-		out = append(out, p)
 	}
 	unit := ""
 	switch {
@@ -84,18 +78,8 @@ func (s *Server) metricNames(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rows, err := s.st.Pool.Query(r.Context(), `SELECT DISTINCT name FROM metrics WHERE probe_id=$1 AND time > now() - interval '1 day' ORDER BY name`, id)
-	if s.failed(w, err) {
-		return
+	rows, _ := s.st.Pool.Query(r.Context(), `SELECT DISTINCT name FROM metrics WHERE probe_id=$1 AND time > now() - interval '1 day' ORDER BY name`, id)
+	if out, err := pgx.CollectRows(rows, pgx.RowTo[string]); !s.failed(w, err) {
+		reply(w, out)
 	}
-	defer rows.Close()
-	out := []string{}
-	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); s.failed(w, err) {
-			return
-		}
-		out = append(out, n)
-	}
-	reply(w, out)
 }

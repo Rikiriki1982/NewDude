@@ -9,34 +9,30 @@ import (
 	"time"
 
 	"github.com/Rikiriki1982/newdude/internal/store"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // LoadChannels legge i canali e decifra i campi segreti.
 func LoadChannels(ctx context.Context, st *store.Store, onlyEnabled bool) ([]Channel, error) {
-	rows, err := st.Pool.Query(ctx, `SELECT id,kind,name,enabled,config FROM notify_channels WHERE enabled OR NOT $1 ORDER BY id`, onlyEnabled)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+	rows, _ := st.Pool.Query(ctx, `SELECT id,kind,name,enabled,config FROM notify_channels WHERE enabled OR NOT $1 ORDER BY id`, onlyEnabled)
 	var out []Channel
-	for rows.Next() {
-		var c Channel
-		var raw []byte
-		if err := rows.Scan(&c.ID, &c.Kind, &c.Name, &c.Enabled, &raw); err != nil {
-			return nil, err
-		}
+	var c Channel
+	var raw []byte
+	_, err := pgx.ForEachRow(rows, []any{&c.ID, &c.Kind, &c.Name, &c.Enabled, &raw}, func() (err error) {
 		c.Config = map[string]string{}
 		json.Unmarshal(raw, &c.Config)
 		for k := range SecretFields {
 			if v, ok := c.Config[k]; ok {
 				if c.Config[k], err = st.Secrets.Open(v); err != nil {
-					return nil, fmt.Errorf("canale %d: %w", c.ID, err)
+					return fmt.Errorf("canale %d: %w", c.ID, err)
 				}
 			}
 		}
 		out = append(out, c)
-	}
-	return out, rows.Err()
+		return nil
+	})
+	return out, err
 }
 
 // Settings sono le impostazioni globali delle notifiche.
@@ -47,25 +43,19 @@ type Settings struct {
 
 func LoadSettings(ctx context.Context, st *store.Store) (Settings, error) {
 	s := Settings{DelayS: 60, Recovery: true}
-	rows, err := st.Pool.Query(ctx, `SELECT key, value FROM settings WHERE key LIKE 'notify.%'`)
-	if err != nil {
-		return s, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var k string
-		var v []byte
-		if err := rows.Scan(&k, &v); err != nil {
-			return s, err
-		}
+	rows, _ := st.Pool.Query(ctx, `SELECT key, value FROM settings WHERE key LIKE 'notify.%'`)
+	var k string
+	var v []byte
+	_, err := pgx.ForEachRow(rows, []any{&k, &v}, func() error {
 		switch k {
 		case "notify.delay_s":
 			json.Unmarshal(v, &s.DelayS)
 		case "notify.recovery":
 			json.Unmarshal(v, &s.Recovery)
 		}
-	}
-	return s, rows.Err()
+		return nil
+	})
+	return s, err
 }
 
 type pending struct {
@@ -137,20 +127,8 @@ const upSQL = `
 	ORDER BY e.id`
 
 func (n *Notifier) collect(ctx context.Context, sql string, args ...any) ([]pending, error) {
-	rows, err := n.st.Pool.Query(ctx, sql, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []pending
-	for rows.Next() {
-		var p pending
-		if err := rows.Scan(&p.EventID, &p.Device, &p.Address, &p.Probe, &p.Message, &p.At, &p.Recovery, &p.Below); err != nil {
-			return nil, err
-		}
-		out = append(out, p)
-	}
-	return out, rows.Err()
+	rows, _ := n.st.Pool.Query(ctx, sql, args...)
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[pending])
 }
 
 func (n *Notifier) tick(ctx context.Context) error {
