@@ -3,12 +3,14 @@ package uisp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/Rikiriki1982/newdude/internal/store"
+	"github.com/jackc/pgx/v5"
 )
 
 // LoadConfig legge la configurazione di un'integrazione e decifra il token.
@@ -31,12 +33,103 @@ type SyncResult struct {
 	Total   int `json:"total"`
 	Added   int `json:"added"`
 	Updated int `json:"updated"`
-	Maps    int `json:"maps"`  // mappe AP -> client generate o aggiornate
-	Links   int `json:"links"` // collegamenti AP -> client
+	Maps    int `json:"maps"`    // mappe AP -> client generate o aggiornate
+	Links   int `json:"links"`   // collegamenti AP -> client
+	Linked  int `json:"linked"`  // dispositivi già presenti (es. dal Dude) collegati a UISP
+	Pending int `json:"pending"` // in attesa di adozione in UISP
+	Offline int `json:"offline"` // disconnessi secondo UISP
 }
 
-// Sync importa i dispositivi da UISP: crea quelli nuovi con una sonda "uisp"
-// e aggiorna nome, indirizzo, modello e firmware di quelli già presenti.
+// syncDevice crea o aggiorna in NewDude un dispositivo UISP. Se non è ancora
+// collegato ma esiste già un dispositivo con lo stesso MAC o IP (per esempio
+// importato dal Dude) lo collega a UISP invece di crearne un doppione, senza
+// cambiarne il nome. Scrive solo nel database di NewDude.
+func syncDevice(ctx context.Context, tx pgx.Tx, integ int64, d Device, now time.Time, res *SyncResult) (int64, error) {
+	ext := d.Identification.ID
+	addr := d.Address()
+	if addr == "" {
+		addr = "-"
+	}
+	mac := strings.ToUpper(d.Identification.MAC)
+
+	var devID int64
+	var prevRaw []byte
+	err := tx.QueryRow(ctx, `SELECT id, uisp FROM devices WHERE integration_id=$1 AND external_id=$2`, integ, ext).Scan(&devID, &prevRaw)
+	switch {
+	case err == nil:
+		res.Updated++
+	case errors.Is(err, pgx.ErrNoRows):
+		// Già presente senza collegamento? Prima per MAC, poi per IP.
+		err = tx.QueryRow(ctx, `SELECT id FROM devices
+			WHERE integration_id IS NULL AND ((NULLIF($1,'') IS NOT NULL AND upper(mac)=$1) OR ($2 <> '-' AND address=$2))
+			ORDER BY (NULLIF($1,'') IS NOT NULL AND upper(mac)=$1) DESC, archived_at IS NOT NULL, id LIMIT 1`, mac, addr).Scan(&devID)
+		if err == nil {
+			if _, err := tx.Exec(ctx, `UPDATE devices SET integration_id=$2, external_id=$3 WHERE id=$1`, devID, integ, ext); err != nil {
+				return 0, err
+			}
+			res.Linked++
+		} else if errors.Is(err, pgx.ErrNoRows) {
+			if err := tx.QueryRow(ctx, `INSERT INTO devices(name,address,kind,integration_id,external_id)
+				VALUES($1,$2,'uisp',$3,$4) RETURNING id`, d.Name(), addr, integ, ext).Scan(&devID); err != nil {
+				return 0, err
+			}
+			res.Added++
+		} else {
+			return 0, err
+		}
+	default:
+		return 0, err
+	}
+
+	var prev *Info
+	if len(prevRaw) > 0 {
+		prev = &Info{}
+		if json.Unmarshal(prevRaw, prev) != nil {
+			prev = nil
+		}
+	}
+	info := d.Info(now)
+	if prev != nil {
+		info.PingSet = prev.PingSet
+	}
+
+	// Sonda UISP: una per dispositivo. In attesa di adozione UISP non sa se
+	// il dispositivo è vivo, quindi la sonda si spegne e decide il ping; si
+	// riaccende da sola quando il dispositivo viene adottato.
+	if _, err := tx.Exec(ctx, `INSERT INTO probes(device_id,kind,interval_s,timeout_ms,enabled)
+		SELECT $1,'uisp',60,5000,NOT $2 WHERE NOT EXISTS (SELECT 1 FROM probes WHERE device_id=$1 AND kind='uisp')`, devID, info.Pending); err != nil {
+		return 0, err
+	}
+	if (prev == nil && info.Pending) || (prev != nil && prev.Pending != info.Pending) {
+		if _, err := tx.Exec(ctx, `UPDATE probes SET enabled=NOT $2 WHERE device_id=$1 AND kind='uisp'`, devID, info.Pending); err != nil {
+			return 0, err
+		}
+	}
+	if info.Pending && !info.PingSet && addr != "-" {
+		if _, err := tx.Exec(ctx, `INSERT INTO probes(device_id,kind,interval_s,timeout_ms)
+			SELECT $1,'ping',60,2000 WHERE NOT EXISTS (SELECT 1 FROM probes WHERE device_id=$1 AND kind='ping')`, devID); err != nil {
+			return 0, err
+		}
+		info.PingSet = true
+	}
+
+	raw, _ := json.Marshal(info)
+	// Nome e indirizzo si aggiornano solo per i dispositivi nati da UISP:
+	// quelli collegati (es. dal Dude) tengono il nome dato da te.
+	_, err = tx.Exec(ctx, `UPDATE devices SET
+		name       = CASE WHEN kind='uisp' THEN $2 ELSE name END,
+		address    = CASE WHEN kind='uisp' THEN $3 ELSE address END,
+		mac        = COALESCE(NULLIF($4,''), mac),
+		model      = COALESCE(NULLIF($5,''), model),
+		os_version = COALESCE(NULLIF($6,''), os_version),
+		uisp       = $7
+		WHERE id=$1`, devID, d.Name(), addr, mac, d.Model(), d.Identification.FirmwareVersion, raw)
+	return devID, err
+}
+
+// Sync importa i dispositivi da UISP (solo letture GET verso UISP): crea quelli
+// nuovi con una sonda "uisp", collega quelli già presenti con lo stesso MAC o IP
+// e aggiorna modello, firmware e riepilogo UISP (stato, tipo, sito, AP, uptime).
 // I dispositivi rimossi da UISP non vengono cancellati: la sonda li segnala.
 func Sync(ctx context.Context, st *store.Store, id int64) (SyncResult, error) {
 	var res SyncResult
@@ -79,37 +172,22 @@ func upsert(ctx context.Context, st *store.Store, id int64, devs []Device) (Sync
 	}
 	rows.Close()
 	ids := map[string]int64{} // id UISP -> id NewDude
+	now := time.Now()
 	for _, d := range devs {
 		ext := d.Identification.ID
 		if ext == "" || gone["device:"+ext] {
 			continue
 		}
-		addr := d.Address()
-		if addr == "" {
-			addr = "-"
+		if d.Pending() {
+			res.Pending++
+		} else if d.Overview.Status == "disconnected" {
+			res.Offline++
 		}
-		var devID int64
-		var inserted bool
-		err := tx.QueryRow(ctx, `
-			INSERT INTO devices(name,address,kind,mac,model,os_version,integration_id,external_id)
-			VALUES($1,$2,'uisp',NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7)
-			ON CONFLICT (integration_id, external_id) WHERE integration_id IS NOT NULL
-			DO UPDATE SET name=EXCLUDED.name, address=EXCLUDED.address, mac=EXCLUDED.mac,
-			              model=EXCLUDED.model, os_version=EXCLUDED.os_version
-			RETURNING id, (xmax = 0)`,
-			d.Name(), addr, strings.ToUpper(d.Identification.MAC), d.Model(), d.Identification.FirmwareVersion, id, ext).Scan(&devID, &inserted)
+		devID, err := syncDevice(ctx, tx, id, d, now, &res)
 		if err != nil {
 			return res, fmt.Errorf("dispositivo %s: %w", d.Name(), err)
 		}
 		ids[ext] = devID
-		if inserted {
-			res.Added++
-			if _, err := tx.Exec(ctx, `INSERT INTO probes(device_id,kind,interval_s,timeout_ms) VALUES($1,'uisp',60,5000)`, devID); err != nil {
-				return res, err
-			}
-		} else {
-			res.Updated++
-		}
 	}
 	if res.Maps, res.Links, err = buildMaps(ctx, tx, id, devs, ids, gone); err != nil {
 		return res, fmt.Errorf("mappe UISP: %w", err)
