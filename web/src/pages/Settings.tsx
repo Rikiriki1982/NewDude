@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { ago, api, type Channel, type Integration, type NotifySettings, type UserRow } from '../api'
+import { ago, api, type Channel, type Integration, type NotifySettings, type SyncReply, type UserRow } from '../api'
 import { useIsAdmin, useUser } from '../App'
 import ImportDude from './ImportDude'
 
@@ -267,8 +267,10 @@ function Integrations() {
   const load = () => api.integrations().then(setItems).catch(e => setError(e.message))
   useEffect(() => { load() }, [])
 
-  const describe = (r: { sync: { total: number; added: number; maps?: number; links?: number }; error?: string }) =>
-    r.error ? `Errore: ${r.error}` : `${r.sync.total} dispositivi in UISP, ${r.sync.added} nuovi importati` + (r.sync.maps ? `; ${r.sync.maps} mappe AP → client con ${r.sync.links} collegamenti` : "")
+  const describe = (r: Pick<SyncReply, 'sync' | 'error'>) =>
+    r.error ? `Errore: ${r.error}` : `${r.sync.total} dispositivi in UISP, ${r.sync.added} nuovi importati` + (r.sync.linked ? `, ${r.sync.linked} già presenti collegati` : '')
+      + (r.sync.pending ? `, ${r.sync.pending} in attesa di adozione` : '') + (r.sync.offline ? `, ${r.sync.offline} disconnessi` : '')
+      + (r.sync.maps ? `; ${r.sync.maps} mappe AP → client con ${r.sync.links} collegamenti` : "")
 
   const sync = async (i: Integration) => {
     setResults(x => ({ ...x, [i.id]: 'Sincronizzazione…' }))
@@ -290,7 +292,7 @@ function Integrations() {
   return (
     <section className="card stack">
       <h2>Ubiquiti UISP</h2>
-      <p className="muted small">Importa i dispositivi dal tuo controller UISP e ne legge stato, CPU, memoria, segnale e temperatura. La sincronizzazione parte ogni 5 minuti.</p>
+      <p className="muted small">Importa i dispositivi dal tuo controller UISP e ne legge stato, CPU, memoria, segnale e temperatura. La sincronizzazione parte ogni 5 minuti e legge soltanto: NewDude non modifica nulla su UISP.</p>
       {error && <p className="error">{error}</p>}
       {items && items.length > 0 && (
         <table>
@@ -322,7 +324,7 @@ function Integrations() {
 
 function IntegrationForm({ item, describe, onDone }: {
   item?: Integration
-  describe: (r: { sync: { total: number; added: number; maps?: number; links?: number }; error?: string }) => string
+  describe: (r: Pick<SyncReply, 'sync' | 'error'>) => string
   onDone: (msg?: string) => void
 }) {
   const [f, setF] = useState({ name: item?.name ?? 'UISP', url: item?.url ?? 'https://', token: '', insecure_tls: item?.insecure_tls ?? false, enabled: item?.enabled ?? true })

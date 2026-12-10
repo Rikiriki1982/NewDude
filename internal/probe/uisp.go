@@ -45,6 +45,10 @@ func (u *UISP) Probe(ctx context.Context, p store.ProbeSpec) Result {
 	if d.IsAP() {
 		add("wireless.clients", d.Overview.Stations)
 	}
+	if d.Pending() {
+		// UISP non gestisce il dispositivo: lo stato vero lo dice il ping.
+		return Result{Status: StatusUnknown, Message: "in attesa di adozione in UISP", Samples: samples}
+	}
 	if d.Overview.Status != "active" {
 		return Result{Status: StatusDown, Message: "stato UISP: " + d.Overview.Status, Samples: samples}
 	}

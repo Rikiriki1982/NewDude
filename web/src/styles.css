@@ -204,3 +204,8 @@ ul.facts { margin: 0; padding-left: 18px; display: flex; flex-direction: column;
 .map-legend ul { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .map-legend li { display: flex; align-items: center; gap: 8px; }
 .link-types td input[type=color] { width: 40px; height: 28px; padding: 2px; }
+
+/* Coppie etichetta/valore (riquadro UISP nel dettaglio dispositivo) */
+.kv { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 6px 16px; margin: 0 0 8px; }
+.kv dt { font-size: 0.85em; }
+.kv dd { margin: 0; }

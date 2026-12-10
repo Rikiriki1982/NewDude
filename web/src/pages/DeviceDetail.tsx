@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { ago, api, fmtDate, since, statusLabel, type Device, type NetEvent, type Probe, type Series } from '../api'
+import { ago, api, fmtDate, since, statusLabel, type Device, type NetEvent, type Probe, type Series, type UispInfo } from '../api'
 import { useLive } from '../live'
 import { useIsAdmin } from '../App'
 import Chart from '../components/Chart'
@@ -82,6 +82,7 @@ export default function DeviceDetail() {
       </div>
       {device.archived_at && <p className="card small">Questo dispositivo è nell'archivio dal {fmtDate(device.archived_at)}: non viene controllato e non compare nelle mappe.</p>}
       {device.kind === 'uisp' && <p className="muted small">Importato da UISP: nome, indirizzo e modello si aggiornano da soli a ogni sincronizzazione.</p>}
+      {device.uisp && <UispBox info={device.uisp} />}
       {editing && <DeviceForm device={device} onDone={() => { setEditing(false); load() }} />}
 
       <section>
@@ -217,5 +218,34 @@ export function EventList({ events, showDevice }: { events: NetEvent[]; showDevi
         ))}
       </tbody>
     </table>
+  )
+}
+
+const uptime = (s: number) => {
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60)
+  return d > 0 ? `${d} g ${h} h` : h > 0 ? `${h} h ${m} min` : `${m} min`
+}
+
+// Quello che UISP sa del dispositivo, letto all'ultima sincronizzazione.
+function UispBox({ info }: { info: UispInfo }) {
+  const rows: [string, string | undefined][] = [
+    ['Stato in UISP', info.label],
+    ['Tipo', [info.type, info.role].filter(Boolean).join(' · ') || undefined],
+    ['Sito', info.site],
+    ['Agganciato a', info.ap],
+    ['SSID', info.ssid],
+    ['Modalità wireless', info.mode],
+    ['Segnale', info.signal_dbm != null ? `${info.signal_dbm} dBm` : undefined],
+    ['Uptime', info.uptime_s != null ? uptime(info.uptime_s) : undefined],
+  ]
+  return (
+    <section className="card small">
+      <h2>UISP</h2>
+      <dl className="kv">
+        {rows.filter(([, v]) => v).map(([k, v]) => <div key={k}><dt className="muted">{k}</dt><dd>{v}</dd></div>)}
+      </dl>
+      {info.pending && <p className="muted">In attesa di adozione: UISP non controlla questo dispositivo, quindi lo stato in NewDude lo dà il ping. Quando lo adotti in UISP la sonda UISP si riattiva da sola.</p>}
+      <p className="muted">Aggiornato {ago(info.synced_at)}. NewDude legge soltanto da UISP, non modifica nulla.</p>
+    </section>
   )
 }

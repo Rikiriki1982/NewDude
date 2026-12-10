@@ -75,6 +75,7 @@ Poi in NewDude: **Dispositivi**, **Aggiungi dispositivo**, inserisci indirizzo, 
 1. In UISP crea un token API in sola lettura (Impostazioni, Utenti, Token API).
 2. In NewDude: **Impostazioni**, **Ubiquiti UISP**, **Collega UISP**, inserisci indirizzo e token.
 3. I dispositivi vengono importati subito e poi aggiornati ogni 5 minuti.
+4. NewDude fa solo letture verso UISP (nessuna modifica). I dispositivi in attesa di adozione vengono controllati col ping; quelli già presenti con lo stesso MAC o IP vengono collegati, non duplicati.
 
 ## 6. Notifiche
 
