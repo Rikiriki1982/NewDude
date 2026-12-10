@@ -15,7 +15,9 @@ func TestPending(t *testing.T) {
 	if !d.Pending() || d.StatusLabel() != "in attesa di adozione" {
 		t.Fatalf("pending non riconosciuto: %+v", d)
 	}
-	json.Unmarshal([]byte(`{"identification":{"id":"y","authorized":true},"overview":{"status":"disconnected"}}`), &d)
+	// Adottato ma offline: UISP lo segna disconnected e authorized=false.
+	d = Device{}
+	json.Unmarshal([]byte(`{"identification":{"id":"y","authorized":false},"overview":{"status":"disconnected"}}`), &d)
 	if d.Pending() || d.StatusLabel() != "disconnesso" {
 		t.Fatalf("disconnesso scambiato per pending")
 	}
@@ -83,12 +85,20 @@ func TestSyncPendingAndLinkDB(t *testing.T) {
 	if on, ping := probes("st2"); !on || ping != 0 {
 		t.Fatalf("disconnesso: sonda uisp accesa=%v ping=%d", on, ping)
 	}
-	// Adottato: la sonda UISP si riaccende, il ping resta (non si duplica).
+	// Adottato: la sonda UISP si riaccende e il ping aggiunto si toglie.
 	devs[1] = parse(`{"ipAddress":"198.51.100.10","identification":{"id":"st1","name":"Rossi","authorized":true},"overview":{"status":"active"}}`)
 	if res, err = upsert(ctx, st, integ, devs); err != nil || res.Added != 0 || res.Updated != 3 {
 		t.Fatalf("seconda: %+v %v", res, err)
 	}
-	if on, ping := probes("st1"); !on || ping != 1 {
-		t.Fatalf("adottato: sonda uisp accesa=%v ping=%d", on, ping)
+	if on, ping := probes("st1"); !on || ping != 0 {
+		t.Fatalf("adottato: sonda uisp accesa=%v ping=%d (il ping aggiunto va tolto)", on, ping)
+	}
+	// Prima segnato in attesa per errore, ora disconnesso: torna giù via UISP.
+	devs[1] = parse(`{"ipAddress":"198.51.100.10","identification":{"id":"st1","name":"Rossi","authorized":false},"overview":{"status":"disconnected"}}`)
+	if res, err = upsert(ctx, st, integ, devs); err != nil || res.Pending != 1 || res.Offline != 2 {
+		t.Fatalf("terza: %+v %v", res, err)
+	}
+	if on, _ := probes("st1"); !on {
+		t.Fatal("disconnesso: la sonda UISP deve restare accesa")
 	}
 }
