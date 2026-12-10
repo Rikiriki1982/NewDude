@@ -105,6 +105,14 @@ func syncDevice(ctx context.Context, tx pgx.Tx, integ int64, d Device, now time.
 			return 0, err
 		}
 	}
+	// Non più in attesa: il ping aggiunto dalla sincronizzazione si toglie,
+	// lo stato torna a darlo UISP.
+	if !info.Pending && info.PingSet {
+		if _, err := tx.Exec(ctx, `DELETE FROM probes WHERE device_id=$1 AND kind='ping'`, devID); err != nil {
+			return 0, err
+		}
+		info.PingSet = false
+	}
 	if info.Pending && !info.PingSet && addr != "-" {
 		if _, err := tx.Exec(ctx, `INSERT INTO probes(device_id,kind,interval_s,timeout_ms)
 			SELECT $1,'ping',60,2000 WHERE NOT EXISTS (SELECT 1 FROM probes WHERE device_id=$1 AND kind='ping')`, devID); err != nil {
