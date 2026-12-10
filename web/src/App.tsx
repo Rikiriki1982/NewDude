@@ -61,7 +61,7 @@ function Sidebar({ onLogout }: { onLogout: () => void }) {
   const down = Object.values(status).filter(s => s === 'down').length
   return (
     <nav className="sidebar">
-      <div className="brand">NewDude</div>
+      <div className="brand"><img src="/favicon.svg" alt="" width="22" height="22" />NewDude</div>
       <NavLink to="/mappa">Mappa</NavLink>
       <NavLink to="/mappe" end>Tutte le mappe</NavLink>
       <NavLink to="/percorso">Percorso</NavLink>

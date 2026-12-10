@@ -40,7 +40,7 @@ label input, label select, label textarea { color: var(--text); font-size: 14px;
   width: 200px; flex-shrink: 0; background: var(--panel); border-right: 1px solid var(--line);
   display: flex; flex-direction: column; padding: 16px 10px; gap: 2px;
 }
-.brand { font-weight: 700; font-size: 17px; padding: 4px 10px 16px; }
+.brand { font-weight: 700; font-size: 17px; padding: 4px 10px 16px; display: flex; align-items: center; gap: 8px; }
 .sidebar a { color: var(--text); padding: 8px 10px; border-radius: 6px; display: flex; align-items: center; gap: 8px; }
 .sidebar a:hover { background: var(--panel-2); text-decoration: none; }
 .sidebar a.active { background: var(--panel-2); color: var(--accent); }
