@@ -231,15 +231,14 @@ func (s *Server) importDevices(w http.ResponseWriter, r *http.Request) {
 	// Duplicati: indirizzi già presenti in NewDude o ripetuti nell'elenco.
 	existing := map[string]bool{}
 	dbRows, err := s.st.Pool.Query(r.Context(), `SELECT lower(address) FROM devices`)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	for dbRows.Next() {
 		var a string
 		if err := dbRows.Scan(&a); err != nil {
 			dbRows.Close()
-			s.internal(w, err)
+			s.failed(w, err)
 			return
 		}
 		existing[a] = true
@@ -262,8 +261,7 @@ func (s *Server) importDevices(w http.ResponseWriter, r *http.Request) {
 
 	if !in.DryRun {
 		tx, err := s.st.Pool.Begin(r.Context())
-		if err != nil {
-			s.internal(w, err)
+		if s.failed(w, err) {
 			return
 		}
 		defer tx.Rollback(r.Context())
@@ -272,14 +270,12 @@ func (s *Server) importDevices(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			id, err := s.insertDevice(r.Context(), tx, rows[i].in)
-			if err != nil {
-				s.internal(w, err)
+			if s.failed(w, err) {
 				return
 			}
 			rows[i].Result, rows[i].ID = "creato", id
 		}
-		if err := tx.Commit(r.Context()); err != nil {
-			s.internal(w, err)
+		if err := tx.Commit(r.Context()); s.failed(w, err) {
 			return
 		}
 	}

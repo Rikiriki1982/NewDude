@@ -21,8 +21,7 @@ type channelOut struct {
 
 func (s *Server) listChannels(w http.ResponseWriter, r *http.Request) {
 	chs, err := notify.LoadChannels(r.Context(), s.st, false)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	out := []channelOut{}
@@ -98,8 +97,7 @@ func (s *Server) createChannel(w http.ResponseWriter, r *http.Request) {
 	enabled := in.Enabled == nil || *in.Enabled
 	var id int64
 	if err := s.st.Pool.QueryRow(r.Context(), `INSERT INTO notify_channels(kind,name,config,enabled) VALUES($1,$2,$3,$4) RETURNING id`,
-		in.Kind, strings.TrimSpace(in.Name), raw, enabled).Scan(&id); err != nil {
-		s.internal(w, err)
+		in.Kind, strings.TrimSpace(in.Name), raw, enabled).Scan(&id); s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusCreated)
@@ -117,8 +115,7 @@ func (s *Server) updateChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	var kind string
 	var oldRaw []byte
-	if err := s.st.Pool.QueryRow(r.Context(), `SELECT kind, config FROM notify_channels WHERE id=$1`, id).Scan(&kind, &oldRaw); err != nil {
-		s.internal(w, err)
+	if err := s.st.Pool.QueryRow(r.Context(), `SELECT kind, config FROM notify_channels WHERE id=$1`, id).Scan(&kind, &oldRaw); s.failed(w, err) {
 		return
 	}
 	old := map[string]string{}
@@ -131,8 +128,7 @@ func (s *Server) updateChannel(w http.ResponseWriter, r *http.Request) {
 	raw, _ := json.Marshal(cfg)
 	enabled := in.Enabled == nil || *in.Enabled
 	if _, err := s.st.Pool.Exec(r.Context(), `UPDATE notify_channels SET name=COALESCE(NULLIF($2,''),name), config=$3, enabled=$4 WHERE id=$1`,
-		id, strings.TrimSpace(in.Name), raw, enabled); err != nil {
-		s.internal(w, err)
+		id, strings.TrimSpace(in.Name), raw, enabled); s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -143,8 +139,7 @@ func (s *Server) deleteChannel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := s.st.Pool.Exec(r.Context(), `DELETE FROM notify_channels WHERE id=$1`, id); err != nil {
-		s.internal(w, err)
+	if _, err := s.st.Pool.Exec(r.Context(), `DELETE FROM notify_channels WHERE id=$1`, id); s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -157,8 +152,7 @@ func (s *Server) testChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	chs, err := notify.LoadChannels(r.Context(), s.st, false)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	for _, c := range chs {
@@ -179,8 +173,7 @@ func (s *Server) testChannel(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getNotifySettings(w http.ResponseWriter, r *http.Request) {
 	set, err := notify.LoadSettings(r.Context(), s.st)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	reply(w, set)
@@ -198,8 +191,7 @@ func (s *Server) putNotifySettings(w http.ResponseWriter, r *http.Request) {
 	d, _ := json.Marshal(in.DelayS)
 	rc, _ := json.Marshal(in.Recovery)
 	if _, err := s.st.Pool.Exec(r.Context(), `INSERT INTO settings(key,value) VALUES('notify.delay_s',$1),('notify.recovery',$2)
-		ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, d, rc); err != nil {
-		s.internal(w, err)
+		ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, d, rc); s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -221,8 +213,7 @@ func (s *Server) muteDevice(w http.ResponseWriter, r *http.Request) {
 	if in.Minutes > 0 {
 		until = time.Now().Add(time.Duration(in.Minutes) * time.Minute)
 	}
-	if _, err := s.st.Pool.Exec(r.Context(), `UPDATE devices SET muted_until=$2 WHERE id=$1`, id, until); err != nil {
-		s.internal(w, err)
+	if _, err := s.st.Pool.Exec(r.Context(), `UPDATE devices SET muted_until=$2 WHERE id=$1`, id, until); s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

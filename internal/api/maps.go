@@ -72,16 +72,14 @@ func (s *Server) listMaps(w http.ResponseWriter, r *http.Request) {
 		       CASE WHEN m.integration_id IS NOT NULL THEN 'uisp' WHEN m.source='dude' THEN 'dude' ELSE 'manual' END
 		FROM maps m LEFT JOIN map_nodes n ON n.map_id=m.id LEFT JOIN st ON st.id=n.device_id
 		GROUP BY m.id ORDER BY m.id`)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	defer rows.Close()
 	out := []mapSummary{}
 	for rows.Next() {
 		var m mapSummary
-		if err := rows.Scan(&m.ID, &m.Name, &m.Nodes, &m.Devices, &m.Up, &m.Down, &m.Origin); err != nil {
-			s.internal(w, err)
+		if err := rows.Scan(&m.ID, &m.Name, &m.Nodes, &m.Devices, &m.Up, &m.Down, &m.Origin); s.failed(w, err) {
 			return
 		}
 		out = append(out, m)
@@ -124,8 +122,7 @@ func (s *Server) deleteMaps(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n, err := s.removeMaps(r.Context(), in.IDs)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	reply(w, map[string]int64{"deleted": n})
@@ -135,8 +132,7 @@ func (s *Server) deleteMaps(w http.ResponseWriter, r *http.Request) {
 func (s *Server) listDismissedMaps(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.st.Pool.Query(r.Context(), `SELECT x.integration_id, i.name, x.key, x.name, x.at
 		FROM dismissed x JOIN integrations i ON i.id=x.integration_id WHERE x.kind='map' ORDER BY x.name`)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	defer rows.Close()
@@ -150,8 +146,7 @@ func (s *Server) listDismissedMaps(w http.ResponseWriter, r *http.Request) {
 	out := []row{}
 	for rows.Next() {
 		var x row
-		if err := rows.Scan(&x.IntegrationID, &x.IntegrationName, &x.Key, &x.Name, &x.At); err != nil {
-			s.internal(w, err)
+		if err := rows.Scan(&x.IntegrationID, &x.IntegrationName, &x.Key, &x.Name, &x.At); s.failed(w, err) {
 			return
 		}
 		out = append(out, x)
@@ -169,8 +164,7 @@ func (s *Server) restoreDismissedMap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.st.Pool.Exec(r.Context(), `DELETE FROM dismissed WHERE integration_id=$1 AND kind='map' AND key=$2`,
-		in.IntegrationID, in.Key); err != nil {
-		s.internal(w, err)
+		in.IntegrationID, in.Key); s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -186,8 +180,7 @@ func (s *Server) createMap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var id int64
-	if err := s.st.Pool.QueryRow(r.Context(), `INSERT INTO maps(name) VALUES($1) RETURNING id`, strings.TrimSpace(in.Name)).Scan(&id); err != nil {
-		s.internal(w, err)
+	if err := s.st.Pool.QueryRow(r.Context(), `INSERT INTO maps(name) VALUES($1) RETURNING id`, strings.TrimSpace(in.Name)).Scan(&id); s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusCreated)
@@ -199,8 +192,7 @@ func (s *Server) deleteMap(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := s.removeMaps(r.Context(), []int64{id}); err != nil {
-		s.internal(w, err)
+	if _, err := s.removeMaps(r.Context(), []int64{id}); s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -212,8 +204,7 @@ func (s *Server) getMap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var name string
-	if err := s.st.Pool.QueryRow(r.Context(), `SELECT name FROM maps WHERE id=$1`, id).Scan(&name); err != nil {
-		s.internal(w, err)
+	if err := s.st.Pool.QueryRow(r.Context(), `SELECT name FROM maps WHERE id=$1`, id).Scan(&name); s.failed(w, err) {
 		return
 	}
 	rows, err := s.st.Pool.Query(r.Context(), `WITH st(id,status) AS (`+deviceStatusSQL+`),
@@ -233,8 +224,7 @@ func (s *Server) getMap(w http.ResponseWriter, r *http.Request) {
 		LEFT JOIN devices d ON d.id=n.device_id LEFT JOIN st ON st.id=d.id
 		LEFT JOIN maps tm ON tm.id=n.target_map_id LEFT JOIN sub ON sub.map_id=n.target_map_id
 		WHERE n.map_id=$1 AND (n.device_id IS NULL OR d.archived_at IS NULL) ORDER BY n.id`, id)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	nodes := []mapNode{}
@@ -243,15 +233,14 @@ func (s *Server) getMap(w http.ResponseWriter, r *http.Request) {
 		if err := rows.Scan(&n.ID, &n.Kind, &n.DeviceID, &n.TargetMapID, &n.Name, &n.Label, &n.Address, &n.DevKind, &n.Status,
 			&n.Up, &n.Down, &n.Total, &n.X, &n.Y, &n.DownSince); err != nil {
 			rows.Close()
-			s.internal(w, err)
+			s.failed(w, err)
 			return
 		}
 		nodes = append(nodes, n)
 	}
 	rows.Close()
 	links, err := s.links(r.Context(), id)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	// Via i collegamenti verso dispositivi archiviati (nascosti dalla mappa).
@@ -273,18 +262,15 @@ func (s *Server) getMap(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	metrics, err := s.deviceMetrics(r.Context(), devIDs)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	info, err := s.deviceInfo(r.Context(), devIDs)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	dmaps, err := s.deviceMaps(r.Context(), devIDs)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	for i := range nodes {
@@ -299,8 +285,7 @@ func (s *Server) getMap(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	hs, err := s.mapHealth(r.Context(), targets)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	for i := range nodes {
@@ -309,8 +294,7 @@ func (s *Server) getMap(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	parents, trail, err := s.mapTrail(r.Context(), id)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	if parents == nil {
@@ -405,8 +389,7 @@ func (s *Server) addNode(w http.ResponseWriter, r *http.Request) {
 		err = s.st.Pool.QueryRow(r.Context(), `INSERT INTO map_nodes(map_id,kind,label,x,y) VALUES($1,$2,$3,$4,$5) RETURNING id`,
 			id, in.Kind, in.Label, in.X, in.Y).Scan(&nid)
 	}
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusCreated)
@@ -431,8 +414,7 @@ func (s *Server) moveNode(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := s.st.Pool.Exec(r.Context(), `UPDATE map_nodes SET x=$3,y=$4,
 		label=CASE WHEN $5::text IS NOT NULL AND kind<>'device' THEN NULLIF(trim($5::text),'') ELSE label END
-		WHERE id=$2 AND map_id=$1`, id, nid, in.X, in.Y, in.Label); err != nil {
-		s.internal(w, err)
+		WHERE id=$2 AND map_id=$1`, id, nid, in.X, in.Y, in.Label); s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -447,8 +429,7 @@ func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := s.st.Pool.Exec(r.Context(), `DELETE FROM map_nodes WHERE id=$2 AND map_id=$1`, id, nid); err != nil {
-		s.internal(w, err)
+	if _, err := s.st.Pool.Exec(r.Context(), `DELETE FROM map_nodes WHERE id=$2 AND map_id=$1`, id, nid); s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -478,8 +459,7 @@ func (s *Server) addLink(w http.ResponseWriter, r *http.Request) {
 	err := s.st.Pool.QueryRow(r.Context(), `INSERT INTO map_links(map_id,node_a,node_b,probe_id,iface,type_id,label)
 		SELECT $1,$2,$3,$4,$5,$6,NULLIF(trim($7::text),'') WHERE (SELECT count(*) FROM map_nodes WHERE map_id=$1 AND id IN ($2,$3)) = 2 RETURNING id`,
 		id, in.NodeA, in.NodeB, in.ProbeID, in.Iface, in.TypeID, in.Label).Scan(&lid)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusCreated)
@@ -495,8 +475,7 @@ func (s *Server) deleteLink(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := s.st.Pool.Exec(r.Context(), `DELETE FROM map_links WHERE id=$2 AND map_id=$1`, id, lid); err != nil {
-		s.internal(w, err)
+	if _, err := s.st.Pool.Exec(r.Context(), `DELETE FROM map_links WHERE id=$2 AND map_id=$1`, id, lid); s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -523,8 +502,7 @@ func (s *Server) updateLink(w http.ResponseWriter, r *http.Request) {
 	}
 	tag, err := s.st.Pool.Exec(r.Context(), `UPDATE map_links SET type_id=$3, label=NULLIF(trim($4::text),''), probe_id=$5, iface=$6
 		WHERE id=$2 AND map_id=$1`, id, lid, in.TypeID, in.Label, in.ProbeID, in.Iface)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	if tag.RowsAffected() == 0 {
@@ -550,16 +528,14 @@ var hexColor = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 func (s *Server) listLinkTypes(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.st.Pool.Query(r.Context(), `SELECT t.id,t.key,t.name,t.color,t.style,t.width,
 		(SELECT count(*) FROM map_links l WHERE l.type_id=t.id) FROM link_types t ORDER BY t.position, t.id`)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	defer rows.Close()
 	out := []linkType{}
 	for rows.Next() {
 		var t linkType
-		if err := rows.Scan(&t.ID, &t.Key, &t.Name, &t.Color, &t.Style, &t.Width, &t.Links); err != nil {
-			s.internal(w, err)
+		if err := rows.Scan(&t.ID, &t.Key, &t.Name, &t.Color, &t.Style, &t.Width, &t.Links); s.failed(w, err) {
 			return
 		}
 		out = append(out, t)
@@ -593,8 +569,7 @@ func (s *Server) saveLinkType(w http.ResponseWriter, r *http.Request) {
 		err := s.st.Pool.QueryRow(r.Context(), `INSERT INTO link_types(name,color,style,width,position)
 			VALUES($1,$2,$3,$4,(SELECT COALESCE(max(position),0)+1 FROM link_types)) RETURNING id`,
 			in.Name, in.Color, in.Style, in.Width).Scan(&id)
-		if err != nil {
-			s.internal(w, err)
+		if s.failed(w, err) {
 			return
 		}
 		w.WriteHeader(http.StatusCreated)
@@ -606,8 +581,7 @@ func (s *Server) saveLinkType(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.st.Pool.Exec(r.Context(), `UPDATE link_types SET name=$2,color=$3,style=$4,width=$5 WHERE id=$1`,
-		id, in.Name, in.Color, in.Style, in.Width); err != nil {
-		s.internal(w, err)
+		id, in.Name, in.Color, in.Style, in.Width); s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -619,8 +593,7 @@ func (s *Server) deleteLinkType(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := s.st.Pool.Exec(r.Context(), `DELETE FROM link_types WHERE id=$1`, id); err != nil {
-		s.internal(w, err)
+	if _, err := s.st.Pool.Exec(r.Context(), `DELETE FROM link_types WHERE id=$1`, id); s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

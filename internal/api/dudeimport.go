@@ -235,8 +235,7 @@ func planDude(ctx context.Context, q querier, d *dude.Database) (*dudePlan, erro
 func (s *Server) uploadDude(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, dudeMaxUpload)
 	f, err := os.CreateTemp("", "newdude-dude-*.db")
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	path := f.Name()
@@ -257,8 +256,7 @@ func (s *Server) uploadDude(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, err := planDude(r.Context(), s.st.Pool, d)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	p.Token = putPending(d)
@@ -293,7 +291,7 @@ func (s *Server) applyDude(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		s.internal(w, err)
+		s.failed(w, err)
 		return
 	}
 	takePending(r.PathValue("token"), true)

@@ -45,15 +45,14 @@ func (s *Server) topologyDiff(w http.ResponseWriter, r *http.Request) {
 	devs := map[int64]dv{}
 	byAddr, byMAC, byName := map[string]int64{}, map[string]int64{}, map[string]int64{}
 	rows, err := s.st.Pool.Query(ctx, `SELECT id, name, lower(address), upper(COALESCE(mac,'')) FROM devices`)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	for rows.Next() {
 		var d dv
 		if err := rows.Scan(&d.id, &d.name, &d.addr, &d.mac); err != nil {
 			rows.Close()
-			s.internal(w, err)
+			s.failed(w, err)
 			return
 		}
 		devs[d.id] = d
@@ -72,15 +71,14 @@ func (s *Server) topologyDiff(w http.ResponseWriter, r *http.Request) {
 	var nbs []nb
 	rows, err = s.st.Pool.Query(ctx, `SELECT device_id, iface, mac, COALESCE(address,''), COALESCE(identity,''),
 		COALESCE(platform,''), COALESCE(board,'') FROM neighbors WHERE seen_at > now() - interval '1 day'`)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	for rows.Next() {
 		var n nb
 		if err := rows.Scan(&n.dev, &n.iface, &n.mac, &n.addr, &n.identity, &n.platf, &n.board); err != nil {
 			rows.Close()
-			s.internal(w, err)
+			s.failed(w, err)
 			return
 		}
 		nbs = append(nbs, n)
@@ -110,8 +108,7 @@ func (s *Server) topologyDiff(w http.ResponseWriter, r *http.Request) {
 	}
 
 	_, edges, err := s.buildTopology(ctx)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	devOf := func(key string) (int64, bool) {

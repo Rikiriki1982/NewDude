@@ -13,8 +13,7 @@ const minPassword = 8
 
 func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.st.Pool.Query(r.Context(), `SELECT id,email,role,created_at FROM users ORDER BY email`)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	defer rows.Close()
@@ -25,8 +24,7 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 	out := []u{}
 	for rows.Next() {
 		var x u
-		if err := rows.Scan(&x.ID, &x.Email, &x.Role, &x.Created); err != nil {
-			s.internal(w, err)
+		if err := rows.Scan(&x.ID, &x.Email, &x.Role, &x.Created); s.failed(w, err) {
 			return
 		}
 		out = append(out, x)
@@ -55,8 +53,7 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	var id int64
@@ -93,29 +90,24 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tx, err := s.st.Pool.Begin(r.Context())
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if _, err := tx.Exec(r.Context(), `UPDATE users SET role=$2 WHERE id=$1`, id, in.Role); err != nil {
-		s.internal(w, err)
+	if _, err := tx.Exec(r.Context(), `UPDATE users SET role=$2 WHERE id=$1`, id, in.Role); s.failed(w, err) {
 		return
 	}
 	if in.Password != "" {
 		h, _ := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
-		if _, err := tx.Exec(r.Context(), `UPDATE users SET password_hash=$2 WHERE id=$1`, id, string(h)); err != nil {
-			s.internal(w, err)
+		if _, err := tx.Exec(r.Context(), `UPDATE users SET password_hash=$2 WHERE id=$1`, id, string(h)); s.failed(w, err) {
 			return
 		}
 		// Chiude le sessioni aperte con la vecchia password.
-		if _, err := tx.Exec(r.Context(), `DELETE FROM sessions WHERE user_id=$1`, id); err != nil {
-			s.internal(w, err)
+		if _, err := tx.Exec(r.Context(), `DELETE FROM sessions WHERE user_id=$1`, id); s.failed(w, err) {
 			return
 		}
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.internal(w, err)
+	if err := tx.Commit(r.Context()); s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -134,8 +126,7 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "deve restare almeno un amministratore")
 		return
 	}
-	if _, err := s.st.Pool.Exec(r.Context(), `DELETE FROM users WHERE id=$1`, id); err != nil {
-		s.internal(w, err)
+	if _, err := s.st.Pool.Exec(r.Context(), `DELETE FROM users WHERE id=$1`, id); s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -158,8 +149,7 @@ func (s *Server) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	u := currentUser(r)
 	var hash string
-	if err := s.st.Pool.QueryRow(r.Context(), `SELECT password_hash FROM users WHERE id=$1`, u.ID).Scan(&hash); err != nil {
-		s.internal(w, err)
+	if err := s.st.Pool.QueryRow(r.Context(), `SELECT password_hash FROM users WHERE id=$1`, u.ID).Scan(&hash); s.failed(w, err) {
 		return
 	}
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Old)) != nil {
@@ -174,8 +164,7 @@ func (s *Server) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 	c, _ := r.Cookie(cookieName)
 	// Chiude le altre sessioni, mantiene quella corrente.
 	if _, err := s.st.Pool.Exec(r.Context(), `WITH u AS (UPDATE users SET password_hash=$2 WHERE id=$1)
-		DELETE FROM sessions WHERE user_id=$1 AND token<>$3`, u.ID, string(h), c.Value); err != nil {
-		s.internal(w, err)
+		DELETE FROM sessions WHERE user_id=$1 AND token<>$3`, u.ID, string(h), c.Value); s.failed(w, err) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

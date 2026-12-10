@@ -53,16 +53,14 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 		FROM metrics WHERE probe_id=$1 AND name=$2 AND time >= $3 GROUP BY 1 ORDER BY 1`
 	}
 	rows, err := s.st.Pool.Query(r.Context(), sql, probeID, name, from, step)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	defer rows.Close()
 	out := []point{}
 	for rows.Next() {
 		var p point
-		if err := rows.Scan(&p.T, &p.V); err != nil {
-			s.internal(w, err)
+		if err := rows.Scan(&p.T, &p.V); s.failed(w, err) {
 			return
 		}
 		out = append(out, p)
@@ -87,16 +85,14 @@ func (s *Server) metricNames(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := s.st.Pool.Query(r.Context(), `SELECT DISTINCT name FROM metrics WHERE probe_id=$1 AND time > now() - interval '1 day' ORDER BY name`, id)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	defer rows.Close()
 	out := []string{}
 	for rows.Next() {
 		var n string
-		if err := rows.Scan(&n); err != nil {
-			s.internal(w, err)
+		if err := rows.Scan(&n); s.failed(w, err) {
 			return
 		}
 		out = append(out, n)

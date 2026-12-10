@@ -189,27 +189,22 @@ func (s *Server) previewDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	ids := []int64{id}
 	m, err := s.deviceMetrics(ctx, ids)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	info, err := s.deviceInfo(ctx, ids)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	maps, err := s.deviceMaps(ctx, ids)
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	p.Metrics, p.Info, p.Maps = m[id], info[id], maps[id]
-	if p.Dep, err = s.parentOf(ctx, id); err != nil {
-		s.internal(w, err)
+	if p.Dep, err = s.parentOf(ctx, id); s.failed(w, err) {
 		return
 	}
-	if p.Series, err = s.sparkSeries(ctx, id); err != nil {
-		s.internal(w, err)
+	if p.Series, err = s.sparkSeries(ctx, id); s.failed(w, err) {
 		return
 	}
 	if p.Metrics == nil {
@@ -370,8 +365,7 @@ type rawNode struct {
 // GET /api/topology
 func (s *Server) topology(w http.ResponseWriter, r *http.Request) {
 	nodes, edges, err := s.buildTopology(r.Context())
-	if err != nil {
-		s.internal(w, err)
+	if s.failed(w, err) {
 		return
 	}
 	reply(w, map[string]any{"nodes": nodes, "edges": edges})

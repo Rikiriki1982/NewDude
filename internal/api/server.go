@@ -206,8 +206,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	rand.Read(b)
 	tok := hex.EncodeToString(b)
 	exp := time.Now().Add(sessionTTL)
-	if _, err := s.st.Pool.Exec(r.Context(), `INSERT INTO sessions(token,user_id,expires_at) VALUES($1,$2,$3)`, tok, u.ID, exp); err != nil {
-		s.internal(w, err)
+	if _, err := s.st.Pool.Exec(r.Context(), `INSERT INTO sessions(token,user_id,expires_at) VALUES($1,$2,$3)`, tok, u.ID, exp); s.failed(w, err) {
 		return
 	}
 	s.st.Pool.Exec(r.Context(), `DELETE FROM sessions WHERE expires_at < now()`)
@@ -271,18 +270,21 @@ func fail(w http.ResponseWriter, code int, msg string) {
 	json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
-func (s *Server) internal(w http.ResponseWriter, err error) {
-	if errors.Is(err, pgx.ErrNoRows) {
-		fail(w, http.StatusNotFound, "non trovato")
-		return
-	}
+// failed risponde con l'errore adatto e dice se c'era un errore.
+func (s *Server) failed(w http.ResponseWriter, err error) bool {
 	var pe *pgconn.PgError
-	if errors.As(err, &pe) && pe.Code == "23503" {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, pgx.ErrNoRows):
+		fail(w, http.StatusNotFound, "non trovato")
+	case errors.As(err, &pe) && pe.Code == "23503":
 		fail(w, http.StatusBadRequest, "riferimento a un elemento inesistente")
-		return
+	default:
+		s.log.Error("errore API", "err", err)
+		fail(w, http.StatusInternalServerError, "errore interno")
 	}
-	s.log.Error("errore API", "err", err)
-	fail(w, http.StatusInternalServerError, "errore interno")
+	return true
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {

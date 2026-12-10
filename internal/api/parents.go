@@ -196,15 +196,13 @@ func (s *Server) setRoot(w http.ResponseWriter, r *http.Request) {
 	}
 	v, _ := json.Marshal(in.DeviceID)
 	if _, err := s.st.Pool.Exec(r.Context(), `INSERT INTO settings(key,value) VALUES($1,$2)
-		ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, rootSetting, v); err != nil {
-		s.internal(w, err)
+		ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, rootSetting, v); s.failed(w, err) {
 		return
 	}
 	if in.DeviceID == 0 {
 		s.st.Pool.Exec(r.Context(), `UPDATE devices SET parent_id=NULL WHERE NOT parent_manual`)
 	}
-	if _, err := s.RecomputeParents(r.Context()); err != nil {
-		s.internal(w, err)
+	if _, err := s.RecomputeParents(r.Context()); s.failed(w, err) {
 		return
 	}
 	s.getRoot(w, r)
@@ -240,8 +238,7 @@ func (s *Server) setParent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if _, err := s.st.Pool.Exec(r.Context(), `UPDATE devices SET parent_id=$2, parent_manual=$3 WHERE id=$1`,
-		id, in.ParentID, !in.Auto); err != nil {
-		s.internal(w, err)
+		id, in.ParentID, !in.Auto); s.failed(w, err) {
 		return
 	}
 	if in.Auto {
