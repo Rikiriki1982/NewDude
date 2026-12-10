@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -10,23 +11,24 @@ import (
 )
 
 type device struct {
-	ID         int64      `json:"id"`
-	Name       string     `json:"name"`
-	Address    string     `json:"address"`
-	Kind       string     `json:"kind"`
-	MAC        *string    `json:"mac"`
-	Model      *string    `json:"model"`
-	OSVersion  *string    `json:"os_version"`
-	APIUser    *string    `json:"api_user"`
-	APIScheme  string     `json:"api_scheme"`
-	APIPort    *int       `json:"api_port"`
-	HasAPIPass bool       `json:"has_api_pass"`
-	HasSNMP    bool       `json:"has_snmp"`
-	Status     string     `json:"status"`
-	MutedUntil *time.Time `json:"muted_until"`
-	DownSince  *time.Time `json:"down_since"`  // giù (o irraggiungibile) da quando
-	ArchivedAt *time.Time `json:"archived_at"` // nell'archivio da quando
-	Maps       []mapRef   `json:"maps"`        // mappe in cui compare
+	ID         int64           `json:"id"`
+	Name       string          `json:"name"`
+	Address    string          `json:"address"`
+	Kind       string          `json:"kind"`
+	MAC        *string         `json:"mac"`
+	Model      *string         `json:"model"`
+	OSVersion  *string         `json:"os_version"`
+	APIUser    *string         `json:"api_user"`
+	APIScheme  string          `json:"api_scheme"`
+	APIPort    *int            `json:"api_port"`
+	HasAPIPass bool            `json:"has_api_pass"`
+	HasSNMP    bool            `json:"has_snmp"`
+	Status     string          `json:"status"`
+	MutedUntil *time.Time      `json:"muted_until"`
+	DownSince  *time.Time      `json:"down_since"`  // giù (o irraggiungibile) da quando
+	ArchivedAt *time.Time      `json:"archived_at"` // nell'archivio da quando
+	Maps       []mapRef        `json:"maps"`        // mappe in cui compare
+	UISP       json.RawMessage `json:"uisp"`        // riepilogo letto da UISP (stato, tipo, sito, AP, ...)
 }
 
 type probeOut struct {
@@ -70,7 +72,7 @@ const deviceStatusSQL = `
 const deviceCols = `d.id,d.name,d.address,d.kind,d.mac,d.model,d.os_version,d.api_user,d.api_scheme,d.api_port,
 	COALESCE(d.api_pass,'')<>'', COALESCE(d.snmp_community,'')<>'', COALESCE(st.status,'unknown'),
 	CASE WHEN d.muted_until > now() THEN d.muted_until END,
-	CASE WHEN st.status IN ('down','unreachable') THEN (` + downSinceSQL + `) END, d.archived_at`
+	CASE WHEN st.status IN ('down','unreachable') THEN (` + downSinceSQL + `) END, d.archived_at, d.uisp`
 
 // downSinceSQL: da quando il dispositivo d non risponde, cioè il primo
 // cambio di stato tra le sue sonde attualmente giù.
@@ -80,7 +82,7 @@ const downSinceSQL = `SELECT min(ps.changed_at) FROM probes pp JOIN probe_state 
 func scanDevice(row pgx.Row) (device, error) {
 	var d device
 	err := row.Scan(&d.ID, &d.Name, &d.Address, &d.Kind, &d.MAC, &d.Model, &d.OSVersion, &d.APIUser, &d.APIScheme, &d.APIPort,
-		&d.HasAPIPass, &d.HasSNMP, &d.Status, &d.MutedUntil, &d.DownSince, &d.ArchivedAt)
+		&d.HasAPIPass, &d.HasSNMP, &d.Status, &d.MutedUntil, &d.DownSince, &d.ArchivedAt, &d.UISP)
 	return d, err
 }
 

@@ -21,6 +21,7 @@ export default function Devices() {
   const [fKind, setFKind] = useState('')
   const [fMap, setFMap] = useState('')
   const [fDown, setFDown] = useState('')
+  const [fUisp, setFUisp] = useState('')
   const [sel, setSel] = useState<Set<number>>(new Set())
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null)
   const closeMenu = useCallback(() => setMenu(null), [])
@@ -54,6 +55,7 @@ export default function Devices() {
     .filter(d => !fStatus || (fStatus === 'down' ? d.status === 'down' || d.status === 'unreachable' : d.status === fStatus))
     .filter(d => !fKind || d.kind === fKind)
     .filter(d => !fMap || (fMap === 'none' ? !(d.maps?.length) : d.maps?.some(m => String(m.id) === fMap)))
+    .filter(d => !fUisp || (fUisp === 'pending' ? d.uisp?.pending : fUisp === 'offline' ? d.uisp?.status === 'disconnected' : fUisp === 'any' ? !!d.uisp : !d.uisp))
     .filter(d => !fDown || (d.down_since != null && now - new Date(d.down_since).getTime() >= Number(fDown) * 1000))
     .sort((a, b) => {
       if (tab === 'active') {
@@ -64,7 +66,7 @@ export default function Devices() {
       }
       return a.name.localeCompare(b.name, 'it')
     })
-  const filtered = !!(q || fStatus || fKind || fMap || fDown)
+  const filtered = !!(q || fStatus || fKind || fMap || fDown || fUisp)
   const allSel = rows.length > 0 && rows.every(d => sel.has(d.id))
   const toggle = (id: number) => setSel(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n })
 
@@ -141,7 +143,14 @@ export default function Devices() {
           <option value="">Giù da: qualsiasi</option>
           {downFor.map(o => <option key={o.s} value={o.s}>giù da più di {o.label}</option>)}
         </select>}
-        {filtered && <button className="link" onClick={() => { setFilter(''); setFStatus(''); setFKind(''); setFMap(''); setFDown('') }}>Azzera filtri</button>}
+        {list?.some(d => d.uisp) && <select value={fUisp} onChange={e => setFUisp(e.target.value)} aria-label="UISP">
+          <option value="">UISP: tutti</option>
+          <option value="any">Collegati a UISP</option>
+          <option value="pending">In attesa di adozione in UISP</option>
+          <option value="offline">Disconnessi per UISP</option>
+          <option value="none">Non in UISP</option>
+        </select>}
+        {filtered && <button className="link" onClick={() => { setFilter(''); setFStatus(''); setFKind(''); setFMap(''); setFDown(''); setFUisp('') }}>Azzera filtri</button>}
         <span className="muted small">{list ? `${rows.length} di ${list.length}` : ''}</span>
       </div>
       {isAdmin && sel.size > 0 && (
@@ -168,7 +177,9 @@ export default function Devices() {
               <tr key={d.id} className="ctx-row" onContextMenu={e => openMenu(e, d)} title="Tasto destro per entrare nel dispositivo">
                 {isAdmin && <td className="check"><input type="checkbox" aria-label={`Seleziona ${d.name}`} checked={sel.has(d.id)} onChange={() => toggle(d.id)} /></td>}
                 <td>{tab === 'active' ? <><span className={`dot ${d.status}`} /> {statusLabel[d.status]}</> : <span className="muted">Archiviato</span>}</td>
-                <td><Link to={`/dispositivi/${d.id}`}>{d.name}</Link></td>
+                <td><Link to={`/dispositivi/${d.id}`}>{d.name}</Link>
+                  {d.uisp && (d.uisp.pending || d.uisp.status === 'disconnected') &&
+                    <span className="muted small" title={d.uisp.site ? `UISP, ${d.uisp.site}` : 'UISP'}> · UISP: {d.uisp.label}</span>}</td>
                 <td className="mono">{d.address}{d.api_port && d.kind === 'mikrotik' ? `:${d.api_port}` : ''}</td>
                 <td>{kindLabel[d.kind] ?? d.kind}</td>
                 <td>{d.model ?? '–'}</td>

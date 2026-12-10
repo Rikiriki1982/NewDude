@@ -208,3 +208,7 @@ ul.facts { margin: 0; padding-left: 18px; display: flex; flex-direction: column;
 /* Selezione a rettangolo e barra degli elementi selezionati. */
 .react-flow__selection, .react-flow__nodesselection-rect { background: rgba(79, 163, 255, .08); border: 1px dashed var(--accent); }
 .selection-bar { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); z-index: 10; display: flex; gap: 12px; align-items: center; padding: 8px 14px; white-space: nowrap; }
+/* Coppie etichetta/valore (riquadro UISP nel dettaglio dispositivo) */
+.kv { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 6px 16px; margin: 0 0 8px; }
+.kv dt { font-size: 0.85em; }
+.kv dd { margin: 0; }

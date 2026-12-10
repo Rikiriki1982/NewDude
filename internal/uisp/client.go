@@ -29,6 +29,7 @@ type Device struct {
 		FirmwareVersion string `json:"firmwareVersion"`
 		Type            string `json:"type"`
 		Role            string `json:"role"`
+		Authorized      *bool  `json:"authorized"` // false = in attesa di adozione
 		Site            *struct {
 			ID   string `json:"id"`
 			Name string `json:"name"`
@@ -42,7 +43,7 @@ type Device struct {
 		Signal       *float64 `json:"signal"`
 		Temperature  *float64 `json:"temperature"`
 		WirelessMode string   `json:"wirelessMode"`
-		Stations     *float64 `json:"stationsCount"` // client agganciati (solo AP)
+		Stations     *float64 `json:"stationsCount"`    // client agganciati (solo AP)
 		CapDown      *float64 `json:"downlinkCapacity"` // capacità del link radio, bit/s
 		CapUp        *float64 `json:"uplinkCapacity"`
 	} `json:"overview"`
@@ -57,6 +58,68 @@ type Device struct {
 
 // IsAP dice se il dispositivo è un access point (anche lato AP di un ponte).
 func (d Device) IsAP() bool { return strings.HasPrefix(d.Overview.WirelessMode, "ap") }
+
+// Pending dice se il dispositivo è "in attesa di adozione" in UISP: UISP lo
+// vede ma non lo gestisce, quindi non ne conosce lo stato reale.
+func (d Device) Pending() bool {
+	switch d.Overview.Status {
+	case "unauthorized", "proposed", "discovered":
+		return true
+	}
+	return d.Identification.Authorized != nil && !*d.Identification.Authorized
+}
+
+// StatusLabel traduce lo stato UISP in italiano.
+func (d Device) StatusLabel() string {
+	if d.Pending() {
+		return "in attesa di adozione"
+	}
+	switch d.Overview.Status {
+	case "active":
+		return "attivo"
+	case "disconnected":
+		return "disconnesso"
+	case "inactive":
+		return "inattivo"
+	case "connecting":
+		return "in connessione"
+	case "":
+		return "sconosciuto"
+	}
+	return d.Overview.Status
+}
+
+// Info è il riepilogo UISP salvato sul dispositivo (colonna devices.uisp).
+type Info struct {
+	Status   string   `json:"status"`         // stato UISP originale (active, disconnected, unauthorized, ...)
+	Label    string   `json:"label"`          // stato in italiano
+	Pending  bool     `json:"pending"`        // in attesa di adozione
+	Type     string   `json:"type,omitempty"` // airMax, airFiber, ...
+	Role     string   `json:"role,omitempty"` // station, ap, router, ...
+	Mode     string   `json:"mode,omitempty"` // modalità wireless
+	Site     string   `json:"site,omitempty"` // sito / link name
+	AP       string   `json:"ap,omitempty"`   // AP a cui è agganciato
+	SSID     string   `json:"ssid,omitempty"`
+	Uptime   *float64 `json:"uptime_s,omitempty"`
+	Signal   *float64 `json:"signal_dbm,omitempty"`
+	SyncedAt string   `json:"synced_at"`
+	PingSet  bool     `json:"ping_added,omitempty"` // sonda ping già aggiunta dalla sincronizzazione
+}
+
+// Info costruisce il riepilogo da salvare in NewDude.
+func (d Device) Info(now time.Time) Info {
+	in := Info{Status: d.Overview.Status, Label: d.StatusLabel(), Pending: d.Pending(),
+		Type: d.Identification.Type, Role: d.Identification.Role, Mode: d.Overview.WirelessMode,
+		SSID: d.Attributes.SSID, Uptime: d.Overview.Uptime, Signal: d.Overview.Signal,
+		SyncedAt: now.UTC().Format(time.RFC3339)}
+	if d.Identification.Site != nil {
+		in.Site = d.Identification.Site.Name
+	}
+	if d.Attributes.APDevice != nil && d.APID() != "" {
+		in.AP = d.Attributes.APDevice.Name
+	}
+	return in
+}
 
 // APID è l'id UISP dell'AP a cui il dispositivo è agganciato, se è un client.
 func (d Device) APID() string {
