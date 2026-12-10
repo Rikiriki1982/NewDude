@@ -1,3 +1,14 @@
+# NewDude 0.1.2 (in preparazione)
+
+## Novità
+- Eliminare le mappe: pulsante "Elimina mappa" nella mappa aperta e nuova pagina "Tutte le mappe" con ricerca, filtri (origine, stato, mappe vuote) ed eliminazione di più mappe insieme. Vale anche per le mappe importate dal Dude e per quelle automatiche UISP, che non vengono più ricreate dalla sincronizzazione (si possono ripristinare). I dispositivi restano.
+- Tasto destro su un dispositivo (mappa, percorso, elenco dispositivi, scheda): "Entra con Winbox", "WebFig in HTTPS/HTTP" per i MikroTik, "Interfaccia web HTTPS/HTTP" per gli altri. Per Winbox serve attivare una volta i link sul PC (docs/WINBOX.md, deploy/windows/attiva-winbox.ps1).
+- Collegamenti sulle mappe: quando su un lato di un dispositivo arrivano più collegamenti, i punti di attacco si distribuiscono lungo il lato invece di partire tutti dal centro.
+- Da quanto tempo un dispositivo è giù: sulla mappa, nell'anteprima, nella scheda e in una colonna dell'elenco (con filtro "giù da più di…").
+- Archivio dei dispositivi non più usati (Dispositivi › Archivio): non vengono più controllati, spariscono da mappe, allarmi e dipendenze, ma restano con il loro storico e si possono ripristinare o eliminare per sempre. Azioni anche su più dispositivi insieme.
+- Filtri nell'elenco dispositivi: ricerca per nome, IP, modello o MAC, stato, tipo, mappa (anche "in nessuna mappa") e tempo di guasto; colonna con le mappe in cui compare. Nella mappa aperta, "Trova nella mappa" centra un dispositivo.
+- Un dispositivo UISP eliminato non viene ricreato dalla sincronizzazione successiva.
+
 # NewDude 0.1.1
 
 ## Novità

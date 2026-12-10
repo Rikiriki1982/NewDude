@@ -246,7 +246,7 @@ function PathView() {
     let items: MenuItem[] = []
     if (t.kind === 'device' && t.device_id != null) {
       items = deviceMenu({ deviceId: t.device_id, name: t.name, address: t.address, kind: t.device_kind,
-        clients: t.metrics?.['wireless.clients'], isAdmin, onSetRoot: () => { reload(); setRoot(t.id) } })
+        clients: t.metrics?.['wireless.clients'], isAdmin, onSetRoot: () => { reload(); setRoot(t.id) }, onChanged: reload })
         .filter(i => !(typeof i === 'object' && 'to' in i && i.to?.startsWith('/percorso')))
     } else if (t.kind === 'site' && t.map_id != null) {
       items = [{ title: t.name }, { label: 'Apri la mappa', to: `/mappa/${t.map_id}` }]

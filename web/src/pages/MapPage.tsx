@@ -6,7 +6,7 @@ import {
   type Connection, type Edge, type Node, type NodeProps,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
-import { api, formatBps, type Device, type MapLink, type MapNode, type NetMap, type NodeKind, type Status } from '../api'
+import { api, formatBps, since, type Device, type MapSummary, type MapLink, type MapNode, type NetMap, type NodeKind, type Status } from '../api'
 import { clientCount, ContextMenu, deviceMenu, HealthLine, PreviewCard, RemotePreview, type MenuItem } from '../preview'
 import { useLive } from '../live'
 import { useIsAdmin } from '../App'
@@ -18,13 +18,67 @@ type DeviceNodeData = {
 }
 type DeviceNode = Node<DeviceNodeData, NodeKind>
 
+// Punti di attacco dei collegamenti: SLOTS per lato, distribuiti lungo tutto
+// il lato. Quello centrale serve anche per creare i collegamenti a mano; gli
+// altri sono invisibili e li usano i collegamenti quando su un lato ne
+// arrivano più di uno, così non partono tutti dallo stesso punto.
+const SLOTS = 9
+const MID = (SLOTS - 1) / 2
+const sides = [
+  { id: 't', pos: Position.Top, axis: 'left' },
+  { id: 'b', pos: Position.Bottom, axis: 'left' },
+  { id: 'l', pos: Position.Left, axis: 'top' },
+  { id: 'r', pos: Position.Right, axis: 'top' },
+] as const
+
 function Handles() {
   return <>
-    <Handle type="source" id="t" position={Position.Top} />
-    <Handle type="source" id="b" position={Position.Bottom} />
-    <Handle type="source" id="l" position={Position.Left} />
-    <Handle type="source" id="r" position={Position.Right} />
+    {sides.flatMap(sd => Array.from({ length: SLOTS }, (_, i) => (
+      <Handle key={sd.id + i} type="source" id={sd.id + i} position={sd.pos}
+        className={i === MID ? 'main' : 'slot'} isConnectable={i === MID}
+        style={{ [sd.axis]: `${((i + 1) / (SLOTS + 1)) * 100}%` }} />
+    )))}
   </>
+}
+
+type Side = 't' | 'b' | 'l' | 'r'
+type Geom = { x: number; y: number; w: number; h: number }
+
+// Lato di a che guarda verso b (e viceversa).
+function facingSides(a: Geom, b: Geom): [Side, Side] {
+  const dx = (b.x + b.w / 2) - (a.x + a.w / 2), dy = (b.y + b.h / 2) - (a.y + a.h / 2)
+  if (Math.abs(dy) >= Math.abs(dx) * 0.6) return dy > 0 ? ['b', 't'] : ['t', 'b']
+  return dx > 0 ? ['r', 'l'] : ['l', 'r']
+}
+
+// Assegna a ogni estremità di collegamento un punto del lato: i collegamenti
+// che arrivano sullo stesso lato si dividono il lato, in ordine di posizione
+// dell'altro nodo, così non si incrociano.
+export function spreadHandles(links: { id: string; a: string; b: string }[], geom: Map<string, Geom>) {
+  type End = { link: string; end: 'a' | 'b'; other: Geom }
+  const groups = new Map<string, End[]>()
+  const side = new Map<string, Side>()
+  for (const l of links) {
+    const ga = geom.get(l.a), gb = geom.get(l.b)
+    if (!ga || !gb) continue
+    const [sa, sb] = facingSides(ga, gb)
+    side.set(l.id + 'a', sa); side.set(l.id + 'b', sb)
+    const push = (k: string, e: End) => { const g = groups.get(k); if (g) g.push(e); else groups.set(k, [e]) }
+    push(`${l.a}|${sa}`, { link: l.id, end: 'a', other: gb })
+    push(`${l.b}|${sb}`, { link: l.id, end: 'b', other: ga })
+  }
+  const out = new Map<string, string>() // link+end -> id del punto
+  for (const [k, ends] of groups) {
+    const s = k.slice(k.lastIndexOf('|') + 1) as Side
+    const horiz = s === 't' || s === 'b'
+    ends.sort((p, q) => horiz ? (p.other.x + p.other.w / 2) - (q.other.x + q.other.w / 2) : (p.other.y + p.other.h / 2) - (q.other.y + q.other.h / 2))
+    ends.forEach((e, i) => {
+      const frac = (i + 1) / (ends.length + 1)
+      const slot = Math.min(SLOTS - 1, Math.max(0, Math.round(frac * (SLOTS + 1)) - 1))
+      out.set(e.link + e.end, s + slot)
+    })
+  }
+  return { handle: (link: string, end: 'a' | 'b') => out.get(link + end) ?? ((side.get(link + end) ?? (end === 'a' ? 'b' : 't')) + MID) }
 }
 
 function DeviceNodeView({ data, selected }: NodeProps<DeviceNode>) {
@@ -35,6 +89,8 @@ function DeviceNodeView({ data, selected }: NodeProps<DeviceNode>) {
       <div>
         <div className="map-node-name">{data.name}</div>
         <div className="map-node-addr">{data.address}</div>
+        {data.src.down_since && (data.status === 'down' || data.status === 'unreachable') &&
+          <div className="map-node-since">giù da {since(data.src.down_since)}</div>}
       </div>
       <ClientBadge node={data.src} />
     </div>
@@ -102,7 +158,8 @@ function MapEditor() {
   const { status } = useLive()
   const flow = useReactFlow()
 
-  const [maps, setMaps] = useState<{ id: number; name: string; nodes: number }[] | null>(null)
+  const [maps, setMaps] = useState<MapSummary[] | null>(null)
+  const [find, setFind] = useState('')
   const [map, setMap] = useState<NetMap | null>(null)
   const [devices, setDevices] = useState<Device[]>([])
   const [nodes, setNodes, onNodesChange] = useNodesState<DeviceNode>([])
@@ -174,10 +231,12 @@ function MapEditor() {
   }, [status, setNodes])
 
   const nodeStatus = useMemo(() => new Map(nodes.map(n => [n.id, n.data.status])), [nodes])
-  const nodePos = useMemo(() => new Map(nodes.map(n => [n.id, n.position])), [nodes])
+  const nodeGeom = useMemo(() => new Map<string, Geom>(nodes.map(n => [n.id,
+    { x: n.position.x, y: n.position.y, w: n.measured?.width ?? 120, h: n.measured?.height ?? 40 }])), [nodes])
 
   useEffect(() => {
     if (!map) return
+    const spread = spreadHandles(map.links.map(l => ({ id: String(l.id), a: String(l.node_a), b: String(l.node_b) })), nodeGeom)
     setEdges(map.links.map(l => {
       // Nuvole ed etichette non hanno uno stato: contano solo i dispositivi
       // (e le sottomappe) alle estremità.
@@ -188,21 +247,15 @@ function MapEditor() {
       const st = ends.includes('down') ? 'down' : ends.includes('unreachable') ? 'unreachable'
         : ends.length > 0 && ends.every(s => s === 'up') ? 'up' : 'unknown'
       const label = l.rx_bps != null || l.tx_bps != null ? `↓ ${formatBps(l.rx_bps)}  ↑ ${formatBps(l.tx_bps)}` : undefined
-      // Collega i lati dei due nodi che si guardano.
-      const pa = nodePos.get(String(l.node_a)), pb = nodePos.get(String(l.node_b))
-      let sh = 'b', th = 't'
-      if (pa && pb) {
-        const dx = pb.x - pa.x, dy = pb.y - pa.y
-        if (Math.abs(dy) >= Math.abs(dx) * 0.6) { sh = dy > 0 ? 'b' : 't'; th = dy > 0 ? 't' : 'b' }
-        else { sh = dx > 0 ? 'r' : 'l'; th = dx > 0 ? 'l' : 'r' }
-      }
+      // Collega i lati dei due nodi che si guardano, distribuendo i punti lungo il lato.
+      const sh = spread.handle(String(l.id), 'a'), th = spread.handle(String(l.id), 'b')
       return {
         id: String(l.id), source: String(l.node_a), target: String(l.node_b), sourceHandle: sh, targetHandle: th,
         label, className: `link ${st}${l.kind && wirelessKinds.has(l.kind) ? ' wireless' : ''}`, data: { link: l },
         labelBgPadding: [6, 3] as [number, number], labelBgBorderRadius: 4,
       }
     }))
-  }, [map, nodeStatus, nodePos, setEdges])
+  }, [map, nodeStatus, nodeGeom, setEdges])
 
   const onConnect = useCallback((c: Connection) => {
     if (!mapId || !isAdmin) return
@@ -269,7 +322,8 @@ function MapEditor() {
     let items: MenuItem[] = []
     if (src.kind === 'device' && src.device_id != null) {
       items = deviceMenu({ deviceId: src.device_id, name: src.name, address: src.address, kind: src.device_kind, maps: src.maps,
-        currentMap: mapId ?? undefined, clients: src.metrics?.['wireless.clients'], isAdmin })
+        currentMap: mapId ?? undefined, clients: src.metrics?.['wireless.clients'], isAdmin,
+        onChanged: () => { load(); api.devices().then(setDevices).catch(() => {}) } })
     } else if (src.kind === 'submap' && src.target_map_id != null) {
       items = [{ title: src.name }, { label: 'Apri la mappa', to: `/mappa/${src.target_map_id}` },
         { label: 'Percorso da qui', to: `/percorso?da=m${src.target_map_id}` }]
@@ -288,7 +342,7 @@ function MapEditor() {
     const n = hover.node
     if (n.kind === 'device') {
       return <RemotePreview deviceId={n.device_id!} x={hover.x} y={hover.y}
-        initial={{ name: n.name, address: n.address, status: n.status, info: n.info, metrics: n.metrics, maps: n.maps }}
+        initial={{ name: n.name, address: n.address, status: n.status, info: n.info, metrics: n.metrics, maps: n.maps, down_since: n.down_since }}
         extra={<div className="muted small">Tasto destro per entrare nel dispositivo</div>} />
     }
     if (n.kind === 'submap') {
@@ -302,6 +356,29 @@ function MapEditor() {
   const createMap = () => {
     const name = window.prompt('Nome della nuova mappa', 'Rete principale')
     if (name) api.createMap(name).then(r => { setMaps(null); navigate(`/mappa/${r.id}`) }).catch(e => setError(e.message))
+  }
+
+  // Elimina la mappa aperta (solo in NewDude: i dispositivi restano).
+  const deleteMap = () => {
+    if (!mapId || !map) return
+    const m = maps?.find(x => x.id === mapId)
+    const extra = m?.origin === 'uisp' ? '\nÈ una mappa automatica UISP: non verrà ricreata (puoi ripristinarla da Tutte le mappe).' : ''
+    if (!window.confirm(`Eliminare la mappa "${map.name}"? I dispositivi restano in NewDude, spariscono solo da questa mappa.${extra}`)) return
+    api.deleteMap(mapId).then(() => { fitted.current = null; setMap(null); navigate('/mappa', { replace: true }); setMaps(null) })
+      .catch(e => setError(e.message))
+  }
+
+  // Trova un elemento nella mappa aperta e lo centra.
+  const findOnMap = (q: string) => {
+    const t = q.trim().toLowerCase()
+    if (!t) return
+    const hit = nodes.find(n => n.data.name.toLowerCase() === t || n.data.address === t)
+      ?? nodes.find(n => n.data.name.toLowerCase().includes(t) || n.data.address.includes(t))
+    if (!hit) { setError(`"${q}" non è in questa mappa`); return }
+    setError('')
+    setNodes(ns => ns.map(n => ({ ...n, selected: n.id === hit.id })))
+    const g = nodeGeom.get(hit.id)
+    if (g) flow.setCenter(g.x + g.w / 2, g.y + g.h / 2, { zoom: Math.max(flow.getZoom(), 1.2), duration: 400 })
   }
 
   if (maps && maps.length === 0) {
@@ -320,7 +397,13 @@ function MapEditor() {
         <select value={mapId ?? ''} onChange={e => navigate(`/mappa/${e.target.value}`)} aria-label="Mappa">
           {maps?.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
         </select>
+        <Link className="small" to="/mappe">Tutte le mappe</Link>
+        <form className="find" onSubmit={e => { e.preventDefault(); findOnMap(find) }}>
+          <input list="map-find" placeholder="Trova nella mappa…" value={find} onChange={e => setFind(e.target.value)} aria-label="Trova nella mappa" />
+          <datalist id="map-find">{nodes.filter(n => n.data.name).map(n => <option key={n.id} value={n.data.name}>{n.data.address}</option>)}</datalist>
+        </form>
         {isAdmin && <button className="secondary" onClick={createMap}>Nuova mappa</button>}
+        {isAdmin && mapId && <button className="danger" onClick={deleteMap}>Elimina mappa</button>}
         {isAdmin && available.length > 0 && (
           <select value="" onChange={e => e.target.value && addDevice(Number(e.target.value))} aria-label="Aggiungi dispositivo">
             <option value="">+ Aggiungi dispositivo…</option>

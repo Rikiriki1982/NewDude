@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Anteprima dei dispositivi, livelli delle mappe e percorso nella rete.
@@ -162,6 +163,8 @@ type devicePreview struct {
 	Info    string             `json:"info"`
 	Metrics map[string]float64 `json:"metrics"`
 	Maps    []mapRef           `json:"maps"`
+	// Da quando non risponde (solo se giù o irraggiungibile).
+	DownSince *time.Time `json:"down_since,omitempty"`
 	Dep     parentInfo         `json:"dependency"`
 	// Ultime 2 ore, a intervalli di 2 minuti: cpu.load_pct, mem.used_pct, wireless.clients.
 	Series map[string][][2]float64 `json:"series"`
@@ -176,8 +179,10 @@ func (s *Server) previewDevice(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	p := devicePreview{ID: id}
 	err := s.st.Pool.QueryRow(ctx, `WITH st(id,status) AS (`+deviceStatusSQL+`)
-		SELECT d.name, d.address, d.kind, COALESCE(st.status,'unknown') FROM devices d LEFT JOIN st ON st.id=d.id WHERE d.id=$1`, id).
-		Scan(&p.Name, &p.Address, &p.Kind, &p.Status)
+		SELECT d.name, d.address, d.kind, COALESCE(st.status,'unknown'),
+		       CASE WHEN st.status IN ('down','unreachable') THEN (`+downSinceSQL+`) END
+		FROM devices d LEFT JOIN st ON st.id=d.id WHERE d.id=$1`, id).
+		Scan(&p.Name, &p.Address, &p.Kind, &p.Status, &p.DownSince)
 	if err != nil {
 		fail(w, http.StatusNotFound, "dispositivo non trovato")
 		return
@@ -260,7 +265,7 @@ func (s *Server) mapHealth(ctx context.Context, mapIDs []int64) (map[int64]*heal
 	rows, err := s.st.Pool.Query(ctx, `WITH st(id,status) AS (`+deviceStatusSQL+`)
 		SELECT DISTINCT n.map_id, d.id, d.name, COALESCE(st.status,'unknown')
 		FROM map_nodes n JOIN devices d ON d.id=n.device_id LEFT JOIN st ON st.id=d.id
-		WHERE n.map_id = ANY($1)`, mapIDs)
+		WHERE n.map_id = ANY($1) AND d.archived_at IS NULL`, mapIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -383,7 +388,7 @@ func (s *Server) buildTopology(ctx context.Context) ([]*topoNode, []topoEdge, er
 		        CROSS JOIN LATERAL (SELECT value FROM metrics WHERE probe_id=p.id AND name=nm
 		                            AND time > now() - interval '15 minutes' ORDER BY time DESC LIMIT 1) v
 		        WHERE p.device_id=d.id AND p.enabled AND p.kind IN ('routeros','uisp'))
-		FROM devices d LEFT JOIN st ON st.id=d.id`)
+		FROM devices d LEFT JOIN st ON st.id=d.id WHERE d.archived_at IS NULL`)
 	if err != nil {
 		return nil, nil, err
 	}

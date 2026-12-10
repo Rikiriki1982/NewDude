@@ -124,3 +124,61 @@ func TestBuildMapsDB(t *testing.T) {
 		t.Errorf("mappe=%d nodi=%d collegamenti=%d", nMaps, nNodes, nLinks)
 	}
 }
+
+// Mappe e dispositivi UISP eliminati a mano in NewDude non tornano alla
+// sincronizzazione successiva.
+func TestDismissedDB(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL non impostata")
+	}
+	ctx := context.Background()
+	st, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var integ int64
+	if err := st.Pool.QueryRow(ctx, `INSERT INTO integrations(kind,name) VALUES('uisp','test-eliminati') RETURNING id`).Scan(&integ); err != nil {
+		t.Fatal(err)
+	}
+	defer st.Pool.Exec(ctx, `DELETE FROM integrations WHERE id=$1`, integ)
+	devs := []Device{
+		dev("ap1", "AP Nord", "ap-ptmp", "S1", ""),
+		dev("c1", "Rossi", "sta-ptmp", "C1", "ap1"),
+		dev("c2", "Bianchi", "sta-ptmp", "C2", "ap1"),
+	}
+	if _, err := upsert(ctx, st, integ, devs); err != nil {
+		t.Fatal(err)
+	}
+	var key string
+	st.Pool.QueryRow(ctx, `SELECT external_key FROM maps WHERE integration_id=$1`, integ).Scan(&key)
+	// Come fanno le API: si ricorda e si elimina.
+	st.Pool.Exec(ctx, `INSERT INTO dismissed(integration_id,kind,key) VALUES($1,'map',$2),($1,'device','c2')`, integ, key)
+	st.Pool.Exec(ctx, `DELETE FROM maps WHERE integration_id=$1`, integ)
+	st.Pool.Exec(ctx, `DELETE FROM devices WHERE integration_id=$1 AND external_id='c2'`, integ)
+
+	res, err := upsert(ctx, st, integ, devs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nMaps, nDev int
+	st.Pool.QueryRow(ctx, `SELECT count(*) FROM maps WHERE integration_id=$1`, integ).Scan(&nMaps)
+	st.Pool.QueryRow(ctx, `SELECT count(*) FROM devices WHERE integration_id=$1`, integ).Scan(&nDev)
+	if nMaps != 0 || nDev != 2 || res.Added != 0 {
+		t.Fatalf("ricreati: mappe=%d dispositivi=%d %+v", nMaps, nDev, res)
+	}
+
+	// Ripristinata la mappa, torna.
+	st.Pool.Exec(ctx, `DELETE FROM dismissed WHERE integration_id=$1 AND kind='map'`, integ)
+	if _, err := upsert(ctx, st, integ, devs); err != nil {
+		t.Fatal(err)
+	}
+	st.Pool.QueryRow(ctx, `SELECT count(*) FROM maps WHERE integration_id=$1`, integ).Scan(&nMaps)
+	if nMaps != 1 {
+		t.Fatalf("mappa ripristinata non ricreata: %d", nMaps)
+	}
+}
