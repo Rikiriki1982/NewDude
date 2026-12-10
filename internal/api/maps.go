@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -38,14 +39,16 @@ type mapLink struct {
 	ID      int64    `json:"id"`
 	NodeA   int64    `json:"node_a"`
 	NodeB   int64    `json:"node_b"`
-	Kind    *string  `json:"kind"` // tipo del collegamento, es. "gigabit ethernet"
+	Kind    *string  `json:"kind"`    // tipo originale (es. dal Dude: "gigabit ethernet")
+	TypeID  *int64   `json:"type_id"` // tipo di tratta (link_types): colore e tratto
+	Label   *string  `json:"label"`   // nota mostrata sul collegamento
 	ProbeID *int64   `json:"probe_id"`
 	Iface   *string  `json:"iface"`
 	RxBps   *float64 `json:"rx_bps"` // traffico attuale, se l'interfaccia è nota
 	TxBps   *float64 `json:"tx_bps"`
 }
 
-var nodeKinds = map[string]bool{"device": true, "submap": true, "cloud": true, "label": true}
+var nodeKinds = map[string]bool{"device": true, "submap": true, "cloud": true, "label": true, "point": true}
 
 // mapSummary è una riga dell'elenco delle mappe, con origine e stato dei
 // dispositivi per poterle cercare e filtrare.
@@ -320,14 +323,14 @@ func (s *Server) getMap(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) links(ctx context.Context, mapID int64) ([]mapLink, error) {
-	rows, err := s.st.Pool.Query(ctx, `SELECT id,node_a,node_b,kind,probe_id,iface FROM map_links WHERE map_id=$1 ORDER BY id`, mapID)
+	rows, err := s.st.Pool.Query(ctx, `SELECT id,node_a,node_b,kind,type_id,label,probe_id,iface FROM map_links WHERE map_id=$1 ORDER BY id`, mapID)
 	if err != nil {
 		return nil, err
 	}
 	links := []mapLink{}
 	for rows.Next() {
 		var l mapLink
-		if err := rows.Scan(&l.ID, &l.NodeA, &l.NodeB, &l.Kind, &l.ProbeID, &l.Iface); err != nil {
+		if err := rows.Scan(&l.ID, &l.NodeA, &l.NodeB, &l.Kind, &l.TypeID, &l.Label, &l.ProbeID, &l.Iface); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -461,6 +464,8 @@ func (s *Server) addLink(w http.ResponseWriter, r *http.Request) {
 		NodeB   int64   `json:"node_b"`
 		ProbeID *int64  `json:"probe_id"`
 		Iface   *string `json:"iface"`
+		TypeID  *int64  `json:"type_id"`
+		Label   *string `json:"label"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -470,9 +475,9 @@ func (s *Server) addLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var lid int64
-	err := s.st.Pool.QueryRow(r.Context(), `INSERT INTO map_links(map_id,node_a,node_b,probe_id,iface)
-		SELECT $1,$2,$3,$4,$5 WHERE (SELECT count(*) FROM map_nodes WHERE map_id=$1 AND id IN ($2,$3)) = 2 RETURNING id`,
-		id, in.NodeA, in.NodeB, in.ProbeID, in.Iface).Scan(&lid)
+	err := s.st.Pool.QueryRow(r.Context(), `INSERT INTO map_links(map_id,node_a,node_b,probe_id,iface,type_id,label)
+		SELECT $1,$2,$3,$4,$5,$6,NULLIF(trim($7::text),'') WHERE (SELECT count(*) FROM map_nodes WHERE map_id=$1 AND id IN ($2,$3)) = 2 RETURNING id`,
+		id, in.NodeA, in.NodeB, in.ProbeID, in.Iface, in.TypeID, in.Label).Scan(&lid)
 	if err != nil {
 		s.internal(w, err)
 		return
@@ -491,6 +496,130 @@ func (s *Server) deleteLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.st.Pool.Exec(r.Context(), `DELETE FROM map_links WHERE id=$2 AND map_id=$1`, id, lid); err != nil {
+		s.internal(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// updateLink cambia tipo di tratta, nota e interfaccia del traffico di un collegamento.
+func (s *Server) updateLink(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	lid, ok := pathID(w, r, "link")
+	if !ok {
+		return
+	}
+	var in struct {
+		TypeID  *int64  `json:"type_id"`
+		Label   *string `json:"label"`
+		ProbeID *int64  `json:"probe_id"`
+		Iface   *string `json:"iface"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	tag, err := s.st.Pool.Exec(r.Context(), `UPDATE map_links SET type_id=$3, label=NULLIF(trim($4::text),''), probe_id=$5, iface=$6
+		WHERE id=$2 AND map_id=$1`, id, lid, in.TypeID, in.Label, in.ProbeID, in.Iface)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		fail(w, http.StatusNotFound, "collegamento non trovato")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// Tipi di collegamento (tratte): fibra, ponte radio, ecc. con colore e tratto.
+type linkType struct {
+	ID    int64   `json:"id"`
+	Key   *string `json:"key"`
+	Name  string  `json:"name"`
+	Color string  `json:"color"`
+	Style string  `json:"style"` // solid | dashed | dotted
+	Width int     `json:"width"`
+	Links int     `json:"links"` // collegamenti che lo usano
+}
+
+var hexColor = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+
+func (s *Server) listLinkTypes(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.st.Pool.Query(r.Context(), `SELECT t.id,t.key,t.name,t.color,t.style,t.width,
+		(SELECT count(*) FROM map_links l WHERE l.type_id=t.id) FROM link_types t ORDER BY t.position, t.id`)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	defer rows.Close()
+	out := []linkType{}
+	for rows.Next() {
+		var t linkType
+		if err := rows.Scan(&t.ID, &t.Key, &t.Name, &t.Color, &t.Style, &t.Width, &t.Links); err != nil {
+			s.internal(w, err)
+			return
+		}
+		out = append(out, t)
+	}
+	reply(w, out)
+}
+
+func (s *Server) saveLinkType(w http.ResponseWriter, r *http.Request) {
+	var in linkType
+	if !decode(w, r, &in) {
+		return
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	if in.Name == "" {
+		fail(w, http.StatusBadRequest, "nome obbligatorio")
+		return
+	}
+	if !hexColor.MatchString(in.Color) {
+		fail(w, http.StatusBadRequest, "colore non valido")
+		return
+	}
+	if in.Style != "solid" && in.Style != "dashed" && in.Style != "dotted" {
+		fail(w, http.StatusBadRequest, "tratto non valido")
+		return
+	}
+	if in.Width < 1 || in.Width > 8 {
+		in.Width = 2
+	}
+	if r.PathValue("id") == "" {
+		var id int64
+		err := s.st.Pool.QueryRow(r.Context(), `INSERT INTO link_types(name,color,style,width,position)
+			VALUES($1,$2,$3,$4,(SELECT COALESCE(max(position),0)+1 FROM link_types)) RETURNING id`,
+			in.Name, in.Color, in.Style, in.Width).Scan(&id)
+		if err != nil {
+			s.internal(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		reply(w, map[string]int64{"id": id})
+		return
+	}
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	if _, err := s.st.Pool.Exec(r.Context(), `UPDATE link_types SET name=$2,color=$3,style=$4,width=$5 WHERE id=$1`,
+		id, in.Name, in.Color, in.Style, in.Width); err != nil {
+		s.internal(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// deleteLinkType elimina un tipo: i collegamenti restano, senza tipo.
+func (s *Server) deleteLinkType(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	if _, err := s.st.Pool.Exec(r.Context(), `DELETE FROM link_types WHERE id=$1`, id); err != nil {
 		s.internal(w, err)
 		return
 	}
